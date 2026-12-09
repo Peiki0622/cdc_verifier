@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_router_golden",
+  "kind": "valid",
+  "family": "project",
+  "description": "golden reference design (CDC-clean: must pass)",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_router_golden/rtl"
+  },
+  "design": {
+    "top": "gals_async_vc_router_5p",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_router_golden/gals_async_vc_router_5p.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 80
+    },
+    "formal": {
+      "obligation": "OBL-GRAY",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_xbar_golden",
+  "kind": "valid",
+  "family": "project",
+  "description": "golden reference design (CDC-clean: must pass)",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_xbar_golden/rtl"
+  },
+  "design": {
+    "top": "axi4l_async_xbar_4x4",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_xbar_golden/axi4l_async_xbar_4x4.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 128
+    }
+  },
+  "status": "active"
+}

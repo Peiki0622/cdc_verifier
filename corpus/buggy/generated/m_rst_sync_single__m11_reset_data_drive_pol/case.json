@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_rst_sync_single__m11_reset_data_drive_pol",
+  "kind": "buggy",
+  "family": "reset",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_rst_sync_single",
+    "operator": "M11",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_rst_sync_single",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-004",
+        "sink_glob": "*q_out*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_mcp_gated_bus_hold",
+  "kind": "valid",
+  "family": "bus",
+  "description": "Bounded-hold MCP multi-bit bus transfer with source hold timer satisfying OBL-STABILITY",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_mcp_gated_bus_hold",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "min_payloads": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-STABILITY",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

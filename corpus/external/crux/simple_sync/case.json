@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.simple_sync",
+  "kind": "valid",
+  "family": "external",
+  "description": "crux design `simple_sync` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/simple_sync.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "simple_sync",
+    "files": [
+      "simple_sync.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1
+    }
+  },
+  "status": "active"
+}

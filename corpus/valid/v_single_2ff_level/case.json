@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_single_2ff_level",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "2-FF level synchronizer with ASYNC_REG",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_2ff_level",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "max_unclassified": 0,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

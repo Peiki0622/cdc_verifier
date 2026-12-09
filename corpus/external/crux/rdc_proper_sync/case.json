@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.rdc_proper_sync",
+  "kind": "valid",
+  "family": "external",
+  "description": "crux design `rdc_proper_sync` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/rdc_proper_sync.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "rdc_proper_sync",
+    "files": [
+      "rdc_proper_sync.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": []
+  },
+  "status": "active"
+}

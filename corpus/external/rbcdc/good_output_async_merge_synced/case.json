@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_output_async_merge_synced",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_output_async_merge_synced` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_output_async_merge_synced",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-025"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-025"
+    ]
+  },
+  "design": {
+    "top": "good_output_async_merge_synced",
+    "files": [
+      "good_output_async_merge_synced.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_output_async_merge_synced.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,34 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_clk_glitchless_mux",
+  "kind": "valid",
+  "family": "clock",
+  "description": "Dual-negedge glitch-free clock mux with logically_exclusive clocks",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_clk_glitchless_mux",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

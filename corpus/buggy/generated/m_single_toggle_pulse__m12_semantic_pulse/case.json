@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_single_toggle_pulse__m12_semantic_pulse",
+  "kind": "buggy",
+  "family": "semantic",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_single_toggle_pulse",
+    "operator": "M12",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_toggle_pulse",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-013"
+      }
+    ],
+    "plan": {
+      "min_sync_chains": 1
+    },
+    "formal": {
+      "obligation": "OBL-PULSE",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

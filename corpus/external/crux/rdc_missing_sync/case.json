@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.rdc_missing_sync",
+  "kind": "buggy",
+  "family": "external",
+  "description": "crux design `rdc_missing_sync` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/rdc_missing_sync.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "rdc_missing_sync",
+    "files": [
+      "rdc_missing_sync.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-001|RDC-002|RDC-003"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

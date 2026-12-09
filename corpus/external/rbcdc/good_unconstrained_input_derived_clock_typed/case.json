@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_unconstrained_input_derived_clock_typed",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_unconstrained_input_derived_clock_typed` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_unconstrained_input_derived_clock_typed",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-011",
+      "CDC-001"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-011",
+      "CDC-001"
+    ]
+  },
+  "design": {
+    "top": "good_unconstrained_input_derived_clock_typed",
+    "files": [
+      "good_unconstrained_input_derived_clock_typed.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_unconstrained_input_derived_clock_typed.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

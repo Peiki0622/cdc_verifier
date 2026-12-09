@@ -1,0 +1,52 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_datahold_dst_mode_bit",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_datahold_dst_mode_bit` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_datahold_dst_mode_bit",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-004",
+      "CDC-012"
+    ],
+    "upstream_expected_rules": [
+      "CDC-012"
+    ],
+    "upstream_silent_rules": [
+      "CDC-004"
+    ]
+  },
+  "design": {
+    "top": "bad_datahold_dst_mode_bit",
+    "files": [
+      "bad_datahold_dst_mode_bit.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_datahold_dst_mode_bit.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-012"
+      }
+    ],
+    "allow": [],
+    "formal": {
+      "obligation": "OBL-STABILITY",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

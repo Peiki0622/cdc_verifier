@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.multi_bit_cdc",
+  "kind": "buggy",
+  "family": "external",
+  "description": "crux design `multi_bit_cdc` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/multi_bit_cdc.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "multi_bit_cdc",
+    "files": [
+      "multi_bit_cdc.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-004|CDC-001|CDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

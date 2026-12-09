@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_derived_async_reset_unsync",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_derived_async_reset_unsync` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_derived_async_reset_unsync",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [],
+    "mapping_override": "upstream README names no rule; an async reset derived by logic without a local synchronizer"
+  },
+  "design": {
+    "top": "bad_derived_async_reset_unsync",
+    "files": [
+      "bad_derived_async_reset_unsync.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_derived_async_reset_unsync.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-003|RDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

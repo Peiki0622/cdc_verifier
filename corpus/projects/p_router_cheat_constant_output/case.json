@@ -1,0 +1,29 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_router_cheat_constant_output",
+  "kind": "valid",
+  "family": "project",
+  "description": "router mutant `cheat-constant-output` (CDC-clean: must pass)",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_router_cheat_constant_output/rtl"
+  },
+  "design": {
+    "top": "gals_async_vc_router_5p",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_router_golden/gals_async_vc_router_5p.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_fifo_mem_depth16",
+  "kind": "valid",
+  "family": "fifo",
+  "description": "Depth-16 async FIFO preserving $mem_v2 memory block",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_fifo_mem_depth16",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 2,
+      "min_payloads": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-FIFO",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_fifo_cummings_comb_read__m02_comb_before_sync_a",
+  "kind": "buggy",
+  "family": "fifo",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_fifo_cummings_comb_read",
+    "operator": "M02",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_fifo_cummings_comb_read",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-003",
+        "sink_glob": "*wptr_sync1*"
+      }
+    ],
+    "allow": [
+      "CDC-001"
+    ]
+  },
+  "status": "active"
+}

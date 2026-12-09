@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.slang_use_before_decl",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `slang_use_before_decl` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/slang_use_before_decl",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "slang_use_before_decl",
+    "files": [
+      "slang_use_before_decl.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "slang_use_before_decl.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

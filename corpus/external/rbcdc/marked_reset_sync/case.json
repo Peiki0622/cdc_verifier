@@ -1,0 +1,47 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.marked_reset_sync",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `marked_reset_sync` (upstream status: marker)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/marked_reset_sync",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "RDC-002"
+    ],
+    "upstream_expected_rules": [
+      "RDC-002"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "the `(* reset_sync *)` generator outputs 0 during reset but its consumer is active-high, so the consumer is never reset; RTL markers are not waivers in cdc-verify",
+    "upstream_verdict_override": "pass"
+  },
+  "design": {
+    "top": "marked_reset_sync",
+    "files": [
+      "marked_reset_sync.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "marked_reset_sync.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-004"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

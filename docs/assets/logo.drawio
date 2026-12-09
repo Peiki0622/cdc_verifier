@@ -1,0 +1,91 @@
+<mxfile host="Electron" version="32.8.0">
+  <diagram id="banner" name="banner">
+    <mxGraphModel dx="600" dy="300" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="456" pageHeight="96" background="none" math="0" shadow="0" adaptiveColors="none">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="frame" value="" style="rounded=0;fillColor=none;strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="0" y="0" width="456" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_a" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0,0.71875],[0,0.25],[0.25,0],[0.515625,0],[0.1875,0.328125],[0.1875,0.71875]];fillColor=light-dark(#68707C,#68707C);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_b" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[1,0.28125],[1,0.75],[0.75,1],[0.484375,1],[0.8125,0.671875],[0.8125,0.28125]];fillColor=light-dark(#68707C,#68707C);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="sync_bridge" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0.0625,0.8125],[0.296875,0.8125],[0.40625,0.703125],[0.40625,0.25],[0.65625,0],[0.75,0],[0.9375,0.1875],[0.703125,0.1875],[0.59375,0.296875],[0.59375,0.75],[0.34375,1],[0.25,1]];fillColor=light-dark(#E8590C,#E8590C);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="wordmark" value="cdc-verify" style="text;html=0;align=left;verticalAlign=middle;fontFamily=JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;fontSize=46;fontStyle=1;fontColor=light-dark(#68707C,#68707C);spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="104" y="9" width="340" height="68" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="banner-light" name="banner-light">
+    <mxGraphModel dx="600" dy="300" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="456" pageHeight="96" background="none" math="0" shadow="0" adaptiveColors="none">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="frame" value="" style="rounded=0;fillColor=none;strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="0" y="0" width="456" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_a" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0,0.71875],[0,0.25],[0.25,0],[0.515625,0],[0.1875,0.328125],[0.1875,0.71875]];fillColor=light-dark(#18181B,#18181B);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_b" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[1,0.28125],[1,0.75],[0.75,1],[0.484375,1],[0.8125,0.671875],[0.8125,0.28125]];fillColor=light-dark(#18181B,#18181B);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="sync_bridge" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0.0625,0.8125],[0.296875,0.8125],[0.40625,0.703125],[0.40625,0.25],[0.65625,0],[0.75,0],[0.9375,0.1875],[0.703125,0.1875],[0.59375,0.296875],[0.59375,0.75],[0.34375,1],[0.25,1]];fillColor=light-dark(#D9480F,#D9480F);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="wordmark" value="cdc-verify" style="text;html=0;align=left;verticalAlign=middle;fontFamily=JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;fontSize=46;fontStyle=1;fontColor=light-dark(#18181B,#18181B);spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="104" y="9" width="340" height="68" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="banner-dark" name="banner-dark">
+    <mxGraphModel dx="600" dy="300" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="456" pageHeight="96" background="none" math="0" shadow="0" adaptiveColors="none">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="frame" value="" style="rounded=0;fillColor=none;strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="0" y="0" width="456" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_a" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0,0.71875],[0,0.25],[0.25,0],[0.515625,0],[0.1875,0.328125],[0.1875,0.71875]];fillColor=light-dark(#F4F4F5,#F4F4F5);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_b" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[1,0.28125],[1,0.75],[0.75,1],[0.484375,1],[0.8125,0.671875],[0.8125,0.28125]];fillColor=light-dark(#F4F4F5,#F4F4F5);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="sync_bridge" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0.0625,0.8125],[0.296875,0.8125],[0.40625,0.703125],[0.40625,0.25],[0.65625,0],[0.75,0],[0.9375,0.1875],[0.703125,0.1875],[0.59375,0.296875],[0.59375,0.75],[0.34375,1],[0.25,1]];fillColor=light-dark(#F97316,#F97316);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="12" y="12" width="72" height="72" as="geometry"/>
+        </mxCell>
+        <mxCell id="wordmark" value="cdc-verify" style="text;html=0;align=left;verticalAlign=middle;fontFamily=JetBrains Mono, Fira Code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;fontSize=46;fontStyle=1;fontColor=light-dark(#F4F4F5,#F4F4F5);spacing=0;" vertex="1" parent="1">
+          <mxGeometry x="104" y="9" width="340" height="68" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="icon" name="icon">
+    <mxGraphModel dx="400" dy="400" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="0" pageScale="1" pageWidth="256" pageHeight="256" background="none" math="0" shadow="0" adaptiveColors="none">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="frame" value="" style="rounded=0;fillColor=none;strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="0" y="0" width="256" height="256" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_a" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0,0.71875],[0,0.25],[0.25,0],[0.515625,0],[0.1875,0.328125],[0.1875,0.71875]];fillColor=light-dark(#18181B,#F4F4F5);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="16" y="16" width="224" height="224" as="geometry"/>
+        </mxCell>
+        <mxCell id="dom_b" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[1,0.28125],[1,0.75],[0.75,1],[0.484375,1],[0.8125,0.671875],[0.8125,0.28125]];fillColor=light-dark(#18181B,#F4F4F5);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="16" y="16" width="224" height="224" as="geometry"/>
+        </mxCell>
+        <mxCell id="sync_bridge" value="" style="shape=mxgraph.basic.polygon;polyCoords=[[0.0625,0.8125],[0.296875,0.8125],[0.40625,0.703125],[0.40625,0.25],[0.65625,0],[0.75,0],[0.9375,0.1875],[0.703125,0.1875],[0.59375,0.296875],[0.59375,0.75],[0.34375,1],[0.25,1]];fillColor=light-dark(#D9480F,#F97316);strokeColor=none;html=0;" vertex="1" parent="1">
+          <mxGeometry x="16" y="16" width="224" height="224" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.deep_clock_divider_chain",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `deep_clock_divider_chain` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/deep_clock_divider_chain",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "deep_clock_divider_chain",
+    "files": [
+      "deep_clock_divider_chain.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "deep_clock_divider_chain.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002"
+      }
+    ],
+    "allow": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

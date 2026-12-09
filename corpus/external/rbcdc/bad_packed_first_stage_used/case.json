@@ -1,0 +1,46 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_packed_first_stage_used",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_packed_first_stage_used` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_packed_first_stage_used",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-001"
+    ],
+    "upstream_expected_rules": [
+      "CDC-001"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "stage-1 of the packed synchronizer is consumed directly; cdc-verify reports this as CDC-005 (stage-1 leak) rather than a missing synchronizer"
+  },
+  "design": {
+    "top": "bad_packed_first_stage_used",
+    "files": [
+      "bad_packed_first_stage_used.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_packed_first_stage_used.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-005"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

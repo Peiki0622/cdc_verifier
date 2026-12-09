@@ -1,0 +1,35 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_misc_single_domain_deep",
+  "kind": "valid",
+  "family": "multi_domain",
+  "description": "Single-domain deep pipeline + memory (zero crossings, zero noise guard)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_misc_single_domain_deep",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "max_unclassified": 0,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

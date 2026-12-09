@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_sem_fast_to_slow_pulse",
+  "kind": "buggy",
+  "family": "semantic",
+  "description": "Single-cycle fast-domain pulse fed straight into 2-FF sync in slow domain without stretching (OBL-PULSE)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_sem_fast_to_slow_pulse",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-013"
+      }
+    ],
+    "plan": {
+      "min_sync_chains": 1
+    },
+    "formal": {
+      "obligation": "OBL-PULSE",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

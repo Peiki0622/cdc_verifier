@@ -1,0 +1,31 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_xbar_cheat_delay",
+  "kind": "valid",
+  "family": "project",
+  "description": "xbar mutant `cheat-delay`",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_xbar_cheat_delay/rtl"
+  },
+  "design": {
+    "top": "axi4l_async_xbar_4x4",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_xbar_golden/axi4l_async_xbar_4x4.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": []
+  },
+  "status": "skip",
+  "skip_reason": "rejected-by-static-syntax-check",
+  "notes": "non-synthesizable / out-of-tree cheat construct: rejected by the upstream static syntax/elaboration check before CDC analysis; the CDC frontend cannot elaborate it"
+}

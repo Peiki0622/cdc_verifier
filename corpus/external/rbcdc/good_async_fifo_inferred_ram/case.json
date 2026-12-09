@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_async_fifo_inferred_ram",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_async_fifo_inferred_ram` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_async_fifo_inferred_ram",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-026",
+      "CDC-004"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-026",
+      "CDC-004"
+    ]
+  },
+  "design": {
+    "top": "good_async_fifo_inferred_ram",
+    "files": [
+      "good_async_fifo_inferred_ram.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_async_fifo_inferred_ram.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

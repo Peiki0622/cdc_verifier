@@ -1,0 +1,48 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_rdc_005_multi_source_reset",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_rdc_005_multi_source_reset` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_rdc_005_multi_source_reset",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "RDC-005",
+      "RDC-004"
+    ],
+    "upstream_expected_rules": [
+      "RDC-005"
+    ],
+    "upstream_silent_rules": [
+      "RDC-004"
+    ]
+  },
+  "design": {
+    "top": "bad_rdc_005_multi_source_reset",
+    "files": [
+      "bad_rdc_005_multi_source_reset.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_rdc_005_multi_source_reset.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-003"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

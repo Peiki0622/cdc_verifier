@@ -1,0 +1,49 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.reconvergence_two_inputs",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `reconvergence_two_inputs` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/reconvergence_two_inputs",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-005"
+    ],
+    "upstream_expected_rules": [
+      "CDC-005"
+    ],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "top",
+    "files": [
+      "reconvergence_two_inputs.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "reconvergence_two_inputs.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-006"
+      }
+    ],
+    "allow": [],
+    "formal": {
+      "obligation": "OBL-RECONV",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

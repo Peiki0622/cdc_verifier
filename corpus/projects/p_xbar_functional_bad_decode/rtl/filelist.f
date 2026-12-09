@@ -1,0 +1,6 @@
+axil_xbar_sync_fifo.sv
+axil_xbar_cdc_fifo.sv
+axil_xbar_wrr_arb4.sv
+axil_xbar_initiator_fe.sv
+axil_xbar_target_be.sv
+axi4l_async_xbar_4x4.sv

@@ -1,0 +1,33 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_xbar_cdc_binary_pointer",
+  "kind": "buggy",
+  "family": "project",
+  "description": "xbar mutant `cdc-binary-pointer`",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_xbar_cdc_binary_pointer/rtl"
+  },
+  "design": {
+    "top": "axi4l_async_xbar_4x4",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_xbar_golden/axi4l_async_xbar_4x4.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-004"
+      }
+    ]
+  },
+  "status": "active"
+}

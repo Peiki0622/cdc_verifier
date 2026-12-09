@@ -1,0 +1,45 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.reconvergence_unsafe",
+  "kind": "buggy",
+  "family": "external",
+  "description": "crux design `reconvergence_unsafe` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/reconvergence_unsafe.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "reconvergence_unsafe",
+    "files": [
+      "reconvergence_unsafe.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "allow": [],
+    "require": [
+      {
+        "rule": "CDC-006"
+      }
+    ],
+    "formal": {
+      "obligation": "OBL-RECONV",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

@@ -1,0 +1,8 @@
+# Converted from upstream tests/waivers/realistic_soc.yaml (crux MULTI_BIT_CDC -> CDC-004 family)
+waivers:
+  - rule_id: "CDC-00[124]"
+    src_domain: sys_clk
+    dst_domain: io_clk
+    source: "*sys_status*"
+    reason: "quasi-static register, read only during idle"
+    owner: crux-upstream

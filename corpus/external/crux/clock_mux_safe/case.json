@@ -1,0 +1,46 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.clock_mux_safe",
+  "kind": "buggy",
+  "family": "external",
+  "description": "crux design `clock_mux_safe` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/clock_mux_safe.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [],
+    "mapping_override": "the cross-coupled select legs (sel_b -> sel_a, sel_a -> sel_b) are captured by a single negedge flop across unrelated clocks; the unrelated-clock glitch-free mux needs a >=2-flop synchronizer per leg",
+    "upstream_verdict_override": "pass"
+  },
+  "design": {
+    "top": "clock_mux_safe",
+    "files": [
+      "clock_mux_safe.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002"
+      }
+    ],
+    "allow": [
+      "CDC-008",
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

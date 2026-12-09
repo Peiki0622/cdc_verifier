@@ -1,0 +1,60 @@
+{
+  "modules": {
+    "two_buf_sync": {
+      "attributes": { "top": "1" },
+      "ports": {
+        "clk_a": { "direction": "input", "bits": [2] },
+        "clk_b": { "direction": "input", "bits": [3] },
+        "rst_n": { "direction": "input", "bits": [4] },
+        "d_in":  { "direction": "input", "bits": [5] },
+        "sib_o": { "direction": "output", "bits": [9] },
+        "q_out": { "direction": "output", "bits": [11] }
+      },
+      "cells": {
+        "u_src": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "1" },
+          "attributes": {},
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [2], "D": [5], "Q": [6] }
+        },
+        "u_buf1": {
+          "type": "$buf",
+          "parameters": { "WIDTH": "1" },
+          "attributes": {},
+          "port_directions": { "A": "input", "Y": "output" },
+          "connections": { "A": [6], "Y": [7] }
+        },
+        "u_buf2": {
+          "type": "$buf",
+          "parameters": { "WIDTH": "1" },
+          "attributes": {},
+          "port_directions": { "A": "input", "Y": "output" },
+          "connections": { "A": [7], "Y": [8] }
+        },
+        "u_sib": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "1" },
+          "attributes": {},
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [2], "D": [7], "Q": [9] }
+        },
+        "u_s1": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "1" },
+          "attributes": {},
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [3], "D": [8], "Q": [10] }
+        },
+        "u_s2": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "1" },
+          "attributes": {},
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [3], "D": [10], "Q": [11] }
+        }
+      },
+      "netnames": {}
+    }
+  }
+}

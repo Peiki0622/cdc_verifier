@@ -1,0 +1,34 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_rst_sync_single",
+  "kind": "valid",
+  "family": "reset",
+  "description": "Single-domain async-assert / sync-deassert reset synchronizer",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_rst_sync_single",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

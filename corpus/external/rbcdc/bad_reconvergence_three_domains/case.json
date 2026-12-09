@@ -1,0 +1,54 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_reconvergence_three_domains",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_reconvergence_three_domains` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_reconvergence_three_domains",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-005",
+      "CDC-001",
+      "CDC-002"
+    ],
+    "upstream_expected_rules": [
+      "CDC-005"
+    ],
+    "upstream_silent_rules": [
+      "CDC-001",
+      "CDC-002"
+    ]
+  },
+  "design": {
+    "top": "bad_reconvergence_three_domains",
+    "files": [
+      "bad_reconvergence_three_domains.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_reconvergence_three_domains.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-006"
+      }
+    ],
+    "allow": [],
+    "formal": {
+      "obligation": "OBL-RECONV",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

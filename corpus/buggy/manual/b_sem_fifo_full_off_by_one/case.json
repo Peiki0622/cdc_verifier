@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_sem_fifo_full_off_by_one",
+  "kind": "buggy",
+  "family": "semantic",
+  "description": "Async FIFO full comparator inverts only MSB (off-by-one wrap overwrite, formal OBL-FIFO)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_sem_fifo_full_off_by_one",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-015"
+      }
+    ],
+    "plan": {
+      "min_gray_buses": 2,
+      "min_payloads": 1
+    },
+    "formal": {
+      "obligation": "OBL-FIFO",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

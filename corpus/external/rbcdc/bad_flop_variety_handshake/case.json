@@ -1,0 +1,54 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_flop_variety_handshake",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_flop_variety_handshake` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_flop_variety_handshake",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-001",
+      "CDC-004",
+      "RDC-003",
+      "RDC-001",
+      "RDC-004"
+    ],
+    "upstream_expected_rules": [
+      "CDC-001",
+      "CDC-004",
+      "RDC-003",
+      "RDC-001"
+    ],
+    "upstream_silent_rules": [
+      "RDC-004"
+    ]
+  },
+  "design": {
+    "top": "bad_flop_variety_handshake",
+    "files": [
+      "bad_flop_variety_handshake.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_flop_variety_handshake.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

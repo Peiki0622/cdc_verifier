@@ -1,0 +1,35 @@
+{
+  "schema_version": "0.1",
+  "top_module": "gals_async_vc_router_5p",
+  "mode": "multi_clock_cdc",
+  "parameters": {
+    "FLIT_W": 32,
+    "VC_CREDITS": 4
+  },
+  "clocks": [
+    { "port": "port_clk", "width": 5, "domain_prefix": "P", "edge": "posedge" }
+  ],
+  "resets": [
+    { "port": "port_rst_n", "width": 5, "domain_prefix": "P", "active_low": true, "sync_release": true }
+  ],
+  "port_domain_rules": [
+    { "port_prefix": "in_", "domain_prefix": "P", "lanes": 5 },
+    { "port_prefix": "out_", "domain_prefix": "P", "lanes": 5 },
+    { "port_prefix": "port_", "domain_prefix": "P", "lanes": 5 }
+  ],
+  "policy": {
+    "min_sync_stages": 2,
+    "raw_multibit_limit": 8,
+    "enable_formal_gray": true,
+    "enable_formal_stability": true,
+    "enable_formal_pulse": false,
+    "enable_meta_injection": true,
+    "formal_solver": "bitwuzla",
+    "formal_bmc_depth": 18,
+    "formal_min_reset_edges": 4,
+    "formal_common_reset": true,
+    "formal_timeout_sec": 45,
+    "max_workers": 3,
+    "allow_vendor_cdc_primitives": false
+  }
+}

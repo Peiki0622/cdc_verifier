@@ -1,0 +1,149 @@
+{
+  "schema": "cdc-mutator-seeds/1",
+  "seeds": [
+    {
+      "seed": "v_single_2ff_level",
+      "has_payload": false,
+      "mutations": [
+        { "op": "M01", "id": "sig" },
+        { "op": "M02", "id": "sig", "variant": "a" },
+        { "op": "M02", "id": "sig", "variant": "o" },
+        { "op": "M02", "id": "sig", "variant": "x" },
+        { "op": "M02", "id": "sig", "variant": "m" },
+        { "op": "M03", "id": "sig" },
+        { "op": "M04", "id": "sig", "variant": "comb" },
+        { "op": "M04", "id": "sig", "variant": "neg" },
+        { "op": "M04", "id": "sig", "variant": "en" },
+        { "op": "M08", "id": "sig", "variant": "data" },
+        { "op": "M09", "id": "sig" }
+      ]
+    },
+    {
+      "seed": "v_single_toggle_pulse",
+      "has_payload": false,
+      "mutations": [
+        { "op": "M01", "id": "tog" },
+        { "op": "M02", "id": "tog", "variant": "a" },
+        { "op": "M02", "id": "tog", "variant": "o" },
+        { "op": "M03", "id": "tog" },
+        { "op": "M04", "id": "tog", "variant": "comb" },
+        { "op": "M09", "id": "tog" },
+        { "op": "M12", "id": "tog", "variant": "pulse" }
+      ]
+    },
+    {
+      "seed": "v_bus_gray_counter4",
+      "has_payload": false,
+      "mutations": [
+        { "op": "M01", "id": "ptr" },
+        { "op": "M02", "id": "ptr", "variant": "a" },
+        { "op": "M03", "id": "ptr" },
+        { "op": "M04", "id": "ptr", "variant": "neg" },
+        { "op": "M05", "id": "ptr" }
+      ]
+    },
+    {
+      "seed": "v_bus_mcp_enable",
+      "has_payload": true,
+      "mutations": [
+        { "op": "M01", "id": "load" },
+        { "op": "M02", "id": "load", "variant": "a" },
+        { "op": "M04", "id": "load", "variant": "comb" },
+        { "op": "M06", "id": "data" },
+        { "op": "M07", "id": "data" }
+      ]
+    },
+    {
+      "seed": "v_fifo_cummings_comb_read",
+      "has_payload": true,
+      "mutations": [
+        { "op": "M01", "id": "wptr" },
+        { "op": "M01", "id": "rptr" },
+        { "op": "M02", "id": "wptr", "variant": "a" },
+        { "op": "M03", "id": "wptr" },
+        { "op": "M04", "id": "wptr", "variant": "neg" },
+        { "op": "M05", "id": "wptr" },
+        { "op": "M05", "id": "rptr" },
+        { "op": "M07", "id": "rdata" },
+        { "op": "M12", "id": "full", "variant": "fifo" }
+      ]
+    },
+    {
+      "seed": "v_fifo_fwft_registered",
+      "has_payload": true,
+      "mutations": [
+        { "op": "M01", "id": "wptr" },
+        { "op": "M02", "id": "wptr", "variant": "a" },
+        { "op": "M04", "id": "wflag", "variant": "comb" },
+        { "op": "M05", "id": "wptr" },
+        { "op": "M05", "id": "rptr" },
+        { "op": "M07", "id": "rdata" }
+      ]
+    },
+    {
+      "seed": "v_hs_4phase_req_ack",
+      "has_payload": true,
+      "mutations": [
+        { "op": "M01", "id": "req" },
+        { "op": "M01", "id": "ack" },
+        { "op": "M02", "id": "req", "variant": "a" },
+        { "op": "M02", "id": "ack", "variant": "a" },
+        { "op": "M03", "id": "req" },
+        { "op": "M04", "id": "req", "variant": "neg" },
+        { "op": "M06", "id": "data" },
+        { "op": "M07", "id": "data" },
+        { "op": "M09", "id": "req" },
+        { "op": "M12", "id": "data", "variant": "hs" }
+      ]
+    },
+    {
+      "seed": "v_rst_sync_single",
+      "has_payload": false,
+      "mutations": [
+        { "op": "M10", "id": "cons", "variant": "bypass" },
+        { "op": "M10", "id": "pipe", "variant": "split_rst" },
+        { "op": "M11", "id": "cons", "variant": "comb" },
+        { "op": "M11", "id": "cons", "variant": "pol" }
+      ]
+    },
+    {
+      "seed": "v_clk_glitchless_mux",
+      "has_payload": false,
+      "mutations": [
+        { "op": "M08", "id": "gclk", "variant": "gate" },
+        { "op": "M08", "id": "gclk", "variant": "mux" }
+      ]
+    },
+    {
+      "seed": "v_rst_sync_two_domains",
+      "has_payload": false,
+      "mutations": [
+        { "op": "M10", "id": "cons_b", "variant": "bypass" },
+        { "op": "M10", "id": "cons_b", "variant": "foreign" },
+        { "op": "M11", "id": "cons_b", "variant": "comb" }
+      ]
+    },
+    {
+      "seed": "v_hs_2phase_nrz",
+      "has_payload": true,
+      "mutations": [
+        { "op": "M01", "id": "req" },
+        { "op": "M02", "id": "req", "variant": "a" },
+        { "op": "M03", "id": "req" },
+        { "op": "M04", "id": "req", "variant": "comb" },
+        { "op": "M06", "id": "data" },
+        { "op": "M07", "id": "data" },
+        { "op": "M12", "id": "", "variant": "reconv" }
+      ]
+    },
+    {
+      "seed": "v_fifo_mem_depth16",
+      "has_payload": true,
+      "mutations": [
+        { "op": "M01", "id": "wptr" },
+        { "op": "M05", "id": "wptr" },
+        { "op": "M05", "id": "rptr" }
+      ]
+    }
+  ]
+}

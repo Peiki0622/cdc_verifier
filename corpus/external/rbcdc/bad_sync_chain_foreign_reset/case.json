@@ -1,0 +1,52 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_sync_chain_foreign_reset",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_sync_chain_foreign_reset` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_sync_chain_foreign_reset",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-015",
+      "CDC-001",
+      "CDC-002",
+      "RDC-001"
+    ],
+    "upstream_expected_rules": [
+      "CDC-015",
+      "RDC-001"
+    ],
+    "upstream_silent_rules": [
+      "CDC-001",
+      "CDC-002"
+    ]
+  },
+  "design": {
+    "top": "bad_sync_chain_foreign_reset",
+    "files": [
+      "bad_sync_chain_foreign_reset.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_sync_chain_foreign_reset.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

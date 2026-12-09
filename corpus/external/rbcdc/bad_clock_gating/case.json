@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_clock_gating",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_clock_gating` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_clock_gating",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [],
+    "mapping_override": "upstream README names no rule; the defect is a foreign-domain enable gating a clock (CDC-008)"
+  },
+  "design": {
+    "top": "bad_clock_gating",
+    "files": [
+      "bad_clock_gating.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_clock_gating.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-008"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

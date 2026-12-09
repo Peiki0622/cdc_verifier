@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_sem_handshake_data_change",
+  "kind": "buggy",
+  "family": "semantic",
+  "description": "Handshake sender overwrites payload register while req is still waiting for ack (formal OBL-HANDSHAKE)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_sem_handshake_data_change",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-014"
+      }
+    ],
+    "plan": {
+      "min_sync_chains": 2,
+      "min_payloads": 1
+    },
+    "formal": {
+      "obligation": "OBL-HANDSHAKE",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

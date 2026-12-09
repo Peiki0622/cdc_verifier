@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_ctrl_enable_pin_crossing",
+  "kind": "buggy",
+  "family": "single_bit",
+  "description": "Foreign-domain register drives clock-enable of destination flop directly",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_ctrl_enable_pin_crossing",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001",
+        "sink_glob": "q_b*",
+        "src_domain": "clk_a",
+        "dst_domain": "clk_b"
+      }
+    ]
+  },
+  "status": "active"
+}

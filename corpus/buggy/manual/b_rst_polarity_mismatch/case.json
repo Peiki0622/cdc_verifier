@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_rst_polarity_mismatch",
+  "kind": "buggy",
+  "family": "reset",
+  "description": "cdc_config declares rst_n active-low, but RTL flop triggers on posedge rst_n",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_rst_polarity_mismatch",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "config": "design.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-004",
+        "sink_glob": "q_out"
+      }
+    ]
+  },
+  "status": "active"
+}

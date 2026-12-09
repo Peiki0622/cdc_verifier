@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_fifo_fwft_registered__m07_qualifier_bypass",
+  "kind": "buggy",
+  "family": "fifo",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_fifo_fwft_registered",
+    "operator": "M07",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_fifo_fwft_registered",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001",
+        "sink_glob": "*rdata*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

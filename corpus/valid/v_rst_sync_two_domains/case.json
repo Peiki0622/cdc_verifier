@@ -1,0 +1,34 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_rst_sync_two_domains",
+  "kind": "valid",
+  "family": "reset",
+  "description": "Shared raw rst_n port with dedicated 2-FF reset synchronizer per domain",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_rst_sync_two_domains",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

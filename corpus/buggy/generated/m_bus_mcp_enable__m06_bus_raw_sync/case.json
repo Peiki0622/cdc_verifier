@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_bus_mcp_enable__m06_bus_raw_sync",
+  "kind": "buggy",
+  "family": "bus",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_bus_mcp_enable",
+    "operator": "M06",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_mcp_enable",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-004",
+        "sink_glob": "*data_b*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

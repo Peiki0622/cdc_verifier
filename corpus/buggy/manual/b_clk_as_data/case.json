@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_clk_as_data",
+  "kind": "buggy",
+  "family": "clock",
+  "description": "Declared clock port sampled directly as data by another clock domain",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_clk_as_data",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-008",
+        "sink_glob": "q_b"
+      }
+    ]
+  },
+  "status": "active"
+}

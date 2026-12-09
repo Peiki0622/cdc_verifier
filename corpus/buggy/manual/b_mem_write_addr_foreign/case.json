@@ -1,0 +1,37 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_mem_write_addr_foreign",
+  "kind": "buggy",
+  "family": "fifo",
+  "description": "Dual-clock RAM write port address driven by asynchronous read clock domain",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_mem_write_addr_foreign",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001",
+        "src_domain": "rclk",
+        "dst_domain": "wclk"
+      }
+    ]
+  },
+  "status": "active"
+}

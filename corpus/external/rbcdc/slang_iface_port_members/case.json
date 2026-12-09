@@ -1,0 +1,46 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.slang_iface_port_members",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `slang_iface_port_members` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/slang_iface_port_members",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-003"
+    ],
+    "upstream_expected_rules": [
+      "CDC-003"
+    ],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "slang_iface_port_members",
+    "files": [
+      "slang_iface_port_members.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "slang_iface_port_members.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-003",
+        "min": 2
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

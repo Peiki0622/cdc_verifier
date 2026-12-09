@@ -1,0 +1,50 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_set_clear_foreign_controls",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_set_clear_foreign_controls` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_set_clear_foreign_controls",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "RDC-001",
+      "RDC-006",
+      "RDC-004"
+    ],
+    "upstream_expected_rules": [
+      "RDC-001",
+      "RDC-006"
+    ],
+    "upstream_silent_rules": [
+      "RDC-004"
+    ]
+  },
+  "design": {
+    "top": "bad_set_clear_foreign_controls",
+    "files": [
+      "bad_set_clear_foreign_controls.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_set_clear_foreign_controls.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

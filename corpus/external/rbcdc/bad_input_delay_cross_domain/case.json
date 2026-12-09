@@ -1,0 +1,45 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_input_delay_cross_domain",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_input_delay_cross_domain` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_input_delay_cross_domain",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-006"
+    ],
+    "upstream_expected_rules": [
+      "CDC-006"
+    ],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "bad_input_delay_cross_domain",
+    "files": [
+      "bad_input_delay_cross_domain.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_input_delay_cross_domain.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-003"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

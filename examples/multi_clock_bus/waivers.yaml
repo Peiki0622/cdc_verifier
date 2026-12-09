@@ -1,0 +1,7 @@
+waivers:
+  - rule_id: "CDC-001"
+    src_domain: CFG
+    dst_domain: CORE
+    source: "*cfg_mode_q*"
+    owner: rtl-team
+    reason: "cfg_mode_q is programmed once before traffic starts and held static afterwards"

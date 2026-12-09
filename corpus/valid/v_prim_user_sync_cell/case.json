@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_prim_user_sync_cell",
+  "kind": "valid",
+  "family": "primitive",
+  "description": "Custom blackbox synchronizer opted in via --sync-primitive my_sync2",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_prim_user_sync_cell",
+    "files": [
+      "dut.sv"
+    ],
+    "sync_primitives": [
+      "my_sync2"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "forbid": [
+      "CDC-BBX",
+      "CDC-001",
+      "CDC-002"
+    ],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

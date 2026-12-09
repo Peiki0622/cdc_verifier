@@ -1,0 +1,45 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_latch_in_cdc_path",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_latch_in_cdc_path` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_latch_in_cdc_path",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-017"
+    ],
+    "upstream_expected_rules": [
+      "CDC-017"
+    ],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "bad_latch_in_cdc_path",
+    "files": [
+      "bad_latch_in_cdc_path.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_latch_in_cdc_path.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-009"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

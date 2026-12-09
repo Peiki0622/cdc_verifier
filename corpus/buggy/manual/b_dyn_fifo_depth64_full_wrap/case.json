@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_dyn_fifo_depth64_full_wrap",
+  "kind": "buggy",
+  "family": "semantic",
+  "description": "64-deep async FIFO full-flag wrap bug beyond default BMC depth=18, caught by dynamic simulation (CDC-015)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_dyn_fifo_depth64_full_wrap",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-015"
+      }
+    ],
+    "plan": {
+      "min_gray_buses": 2,
+      "min_payloads": 1
+    },
+    "dynamic": {
+      "expect": "fail",
+      "cycles": 2000,
+      "seeds": 2
+    }
+  },
+  "status": "active"
+}

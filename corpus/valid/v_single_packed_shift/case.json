@@ -1,0 +1,35 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_single_packed_shift",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "Packed shift-register 2-FF synchronizer sync_sr <= {sync_sr[0], src_q}",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_packed_shift",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

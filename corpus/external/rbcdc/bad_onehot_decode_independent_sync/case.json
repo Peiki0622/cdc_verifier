@@ -1,0 +1,52 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_onehot_decode_independent_sync",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_onehot_decode_independent_sync` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_onehot_decode_independent_sync",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-019",
+      "CDC-004"
+    ],
+    "upstream_expected_rules": [
+      "CDC-019"
+    ],
+    "upstream_silent_rules": [
+      "CDC-004"
+    ]
+  },
+  "design": {
+    "top": "bad_onehot_decode_independent_sync",
+    "files": [
+      "bad_onehot_decode_independent_sync.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_onehot_decode_independent_sync.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-006"
+      }
+    ],
+    "allow": [],
+    "formal": {
+      "obligation": "OBL-RECONV",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

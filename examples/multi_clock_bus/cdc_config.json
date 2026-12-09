@@ -1,0 +1,26 @@
+{
+  "schema_version": "0.1",
+  "top_module": "multi_clock_bus",
+  "mode": "multi_clock_cdc",
+  "clocks": [
+    { "port": "cfg_clk", "width": 1, "domain_prefix": "CFG", "edge": "posedge" },
+    { "port": "core_clk", "width": 1, "domain_prefix": "CORE", "edge": "posedge" }
+  ],
+  "resets": [
+    { "port": "cfg_rst_n", "width": 1, "domain_prefix": "CFG", "active_low": true, "sync_release": true },
+    { "port": "core_rst_n", "width": 1, "domain_prefix": "CORE", "active_low": true, "sync_release": true }
+  ],
+  "port_domain_rules": [
+    { "port_prefix": "cfg_", "domain_prefix": "CFG", "lanes": 1 },
+    { "port_prefix": "core_", "domain_prefix": "CORE", "lanes": 1 }
+  ],
+  "policy": {
+    "min_sync_stages": 2,
+    "enable_formal_gray": true,
+    "enable_formal_stability": true,
+    "formal_solver": "bitwuzla",
+    "formal_bmc_depth": 16,
+    "formal_timeout_sec": 30,
+    "max_workers": 3
+  }
+}

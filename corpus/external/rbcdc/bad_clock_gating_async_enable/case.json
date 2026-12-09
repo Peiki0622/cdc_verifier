@@ -1,0 +1,48 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_clock_gating_async_enable",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_clock_gating_async_enable` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_clock_gating_async_enable",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-010",
+      "CDC-023"
+    ],
+    "upstream_expected_rules": [
+      "CDC-010"
+    ],
+    "upstream_silent_rules": [
+      "CDC-023"
+    ]
+  },
+  "design": {
+    "top": "bad_clock_gating_async_enable",
+    "files": [
+      "bad_clock_gating_async_enable.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_clock_gating_async_enable.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-008"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

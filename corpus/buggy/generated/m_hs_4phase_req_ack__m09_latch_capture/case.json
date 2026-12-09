@@ -1,0 +1,40 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_hs_4phase_req_ack__m09_latch_capture",
+  "kind": "buggy",
+  "family": "handshake",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_hs_4phase_req_ack",
+    "operator": "M09",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_hs_4phase_req_ack",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-009"
+      }
+    ],
+    "allow": [
+      "CDC-001",
+      "SETUP-005"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,35 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_single_2ff_srst",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "2-FF synchronizer with local synchronous reset",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_2ff_srst",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

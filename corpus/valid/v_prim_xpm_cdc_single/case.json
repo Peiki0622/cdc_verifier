@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_prim_xpm_cdc_single",
+  "kind": "valid",
+  "family": "primitive",
+  "description": "Recognized xpm_cdc_single blackbox primitive with DEST_SYNC_FF=3",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_prim_xpm_cdc_single",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "forbid": [
+      "CDC-BBX",
+      "CDC-001",
+      "CDC-002"
+    ],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

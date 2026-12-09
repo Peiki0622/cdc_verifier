@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_single_toggle_pulse__m02_comb_before_sync_a",
+  "kind": "buggy",
+  "family": "single_bit",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_single_toggle_pulse",
+    "operator": "M02",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_toggle_pulse",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-003",
+        "sink_glob": "*tog_sync1*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

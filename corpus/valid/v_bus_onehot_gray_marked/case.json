@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_bus_onehot_gray_marked",
+  "kind": "valid",
+  "family": "bus",
+  "description": "One-hot state bus annotated (* cdc_gray *) synchronized via 2-FF vector",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_onehot_gray_marked",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": {
+      "engineer": "pass",
+      "benchmark": "inconclusive"
+    },
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_xpm_shallow_depth",
+  "kind": "buggy",
+  "family": "primitive",
+  "description": "xpm_cdc_single configured with DEST_SYNC_FF=1 below default min_sync_stages=2",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_xpm_shallow_depth",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-002",
+        "sink_glob": "*u_sync*"
+      }
+    ]
+  },
+  "status": "active"
+}

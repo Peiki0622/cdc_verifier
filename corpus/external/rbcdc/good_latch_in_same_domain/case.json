@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_latch_in_same_domain",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_latch_in_same_domain` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_latch_in_same_domain",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-017"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-017"
+    ]
+  },
+  "design": {
+    "top": "good_latch_in_same_domain",
+    "files": [
+      "good_latch_in_same_domain.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_latch_in_same_domain.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_unresolved_clock_latch",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_unresolved_clock_latch` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_unresolved_clock_latch",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [],
+    "mapping_override": "upstream README names no rule; the latch-gated clock resolves to clk_a, the a_q -> b_q single-flop capture is CDC-001, and q_out = unresolved_q ^ b_q merges clk_a and clk_b (CDC-011)"
+  },
+  "design": {
+    "top": "bad_unresolved_clock_latch",
+    "files": [
+      "bad_unresolved_clock_latch.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_unresolved_clock_latch.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002"
+      }
+    ],
+    "allow": [
+      "CDC-011"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_hints_reset_polarity",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_hints_reset_polarity` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_hints_reset_polarity",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "RDC-002"
+    ],
+    "upstream_expected_rules": [
+      "RDC-002"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "relies on rtl-buddy-cdc hint files to declare the expected reset polarity; cdc-verify takes polarity from *.cdc.json"
+  },
+  "design": {
+    "top": "bad_hints_reset_polarity",
+    "files": [
+      "bad_hints_reset_polarity.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_hints_reset_polarity.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail"
+  },
+  "status": "skip",
+  "skip_reason": "requires-upstream-polarity-hints"
+}

@@ -1,0 +1,35 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_hs_ack_via_third_domain",
+  "kind": "valid",
+  "family": "handshake",
+  "description": "Three-domain ring handshake: A->B req, B->C forward, C->A ack",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_hs_ack_via_third_domain",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 3,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

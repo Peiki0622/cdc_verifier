@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_hs_4phase_req_ack__m04_stage_corrupt_neg",
+  "kind": "buggy",
+  "family": "handshake",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_hs_4phase_req_ack",
+    "operator": "M04",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_hs_4phase_req_ack",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-005"
+      }
+    ],
+    "allow": [
+      "CDC-001"
+    ]
+  },
+  "status": "active"
+}

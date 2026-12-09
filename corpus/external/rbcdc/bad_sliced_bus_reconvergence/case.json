@@ -1,0 +1,53 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_sliced_bus_reconvergence",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_sliced_bus_reconvergence` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_sliced_bus_reconvergence",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-020",
+      "CDC-004",
+      "CDC-019"
+    ],
+    "upstream_expected_rules": [
+      "CDC-020"
+    ],
+    "upstream_silent_rules": [
+      "CDC-004"
+    ]
+  },
+  "design": {
+    "top": "bad_sliced_bus_reconvergence",
+    "files": [
+      "bad_sliced_bus_reconvergence.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_sliced_bus_reconvergence.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-006"
+      }
+    ],
+    "allow": [],
+    "formal": {
+      "obligation": "OBL-RECONV",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

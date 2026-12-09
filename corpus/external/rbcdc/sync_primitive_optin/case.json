@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.sync_primitive_optin",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `sync_primitive_optin` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/sync_primitive_optin",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "sync_primitive_optin",
+    "files": [
+      "sync_primitive_optin.sv"
+    ],
+    "sync_primitives": [
+      "acme_cdc_sync"
+    ]
+  },
+  "constraints": {
+    "sdc": "sync_primitive_optin.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

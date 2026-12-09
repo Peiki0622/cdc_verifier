@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_async_fifo_reset_block",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_async_fifo_reset_block` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_async_fifo_reset_block",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-020",
+      "CDC-026"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-020",
+      "CDC-026"
+    ]
+  },
+  "design": {
+    "top": "good_async_fifo_reset_block",
+    "files": [
+      "good_async_fifo_reset_block.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_async_fifo_reset_block.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

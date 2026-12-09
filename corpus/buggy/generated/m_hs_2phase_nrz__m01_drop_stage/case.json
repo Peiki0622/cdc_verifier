@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_hs_2phase_nrz__m01_drop_stage",
+  "kind": "buggy",
+  "family": "handshake",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_hs_2phase_nrz",
+    "operator": "M01",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_hs_2phase_nrz",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-002|CDC-005"
+      }
+    ],
+    "allow": [
+      "CDC-001"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_marked_user_sync_wrong_stage",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_marked_user_sync_wrong_stage` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_marked_user_sync_wrong_stage",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-002"
+    ],
+    "upstream_expected_rules": [
+      "CDC-002"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "tests rtl-buddy-cdc `(* cdc_sync *)` marker placement; cdc-verify does not honour RTL markers as waivers"
+  },
+  "design": {
+    "top": "bad_marked_user_sync_wrong_stage",
+    "files": [
+      "bad_marked_user_sync_wrong_stage.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_marked_user_sync_wrong_stage.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail"
+  },
+  "status": "skip",
+  "skip_reason": "requires-upstream-sync-marker-semantics"
+}

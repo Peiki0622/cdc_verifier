@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_sem_reconv_skew",
+  "kind": "buggy",
+  "family": "semantic",
+  "description": "Two correlated bits independently 2-FF synchronized and combined via AND (OBL-RECONV)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_sem_reconv_skew",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-006"
+      }
+    ],
+    "plan": {
+      "min_reconvergences": 1
+    },
+    "formal": {
+      "obligation": "OBL-RECONV",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

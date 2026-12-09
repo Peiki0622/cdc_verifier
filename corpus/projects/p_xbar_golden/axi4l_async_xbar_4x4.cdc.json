@@ -1,0 +1,35 @@
+{
+  "schema_version": "0.1",
+  "top_module": "axi4l_async_xbar_4x4",
+  "mode": "multi_clock_cdc",
+  "parameters": {
+    "DATA_W": 32
+  },
+  "clocks": [
+    { "port": "s_aclk", "width": 4, "domain_prefix": "S", "edge": "posedge" },
+    { "port": "m_aclk", "width": 4, "domain_prefix": "M", "edge": "posedge" }
+  ],
+  "resets": [
+    { "port": "s_aresetn", "width": 4, "domain_prefix": "S", "active_low": true, "sync_release": true },
+    { "port": "m_aresetn", "width": 4, "domain_prefix": "M", "active_low": true, "sync_release": true }
+  ],
+  "port_domain_rules": [
+    { "port_prefix": "s_", "domain_prefix": "S", "lanes": 4 },
+    { "port_prefix": "m_", "domain_prefix": "M", "lanes": 4 }
+  ],
+  "policy": {
+    "min_sync_stages": 2,
+    "raw_multibit_limit": 8,
+    "enable_formal_gray": true,
+    "enable_formal_stability": true,
+    "enable_formal_pulse": false,
+    "enable_meta_injection": true,
+    "formal_solver": "bitwuzla",
+    "formal_bmc_depth": 18,
+    "formal_min_reset_edges": 4,
+    "formal_common_reset": true,
+    "formal_timeout_sec": 45,
+    "max_workers": 3,
+    "allow_vendor_cdc_primitives": false
+  }
+}

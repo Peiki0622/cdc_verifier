@@ -1,0 +1,50 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_output_missing_contract",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_output_missing_contract` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_output_missing_contract",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-025"
+    ],
+    "upstream_expected_rules": [
+      "CDC-025"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "the three uncontracted sequential outputs emit Warning [CDC-011] in engineer profile, while `clk_gated = clk_b & en_q` (posedge FF) triggers Error [CDC-008]"
+  },
+  "design": {
+    "top": "bad_output_missing_contract",
+    "files": [
+      "bad_output_missing_contract.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_output_missing_contract.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-011",
+        "min": 3,
+        "severity": "warning"
+      }
+    ],
+    "allow": [
+      "CDC-008"
+    ]
+  },
+  "status": "active"
+}

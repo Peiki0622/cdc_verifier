@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_bus_gray_xor_swapped",
+  "kind": "valid",
+  "family": "bus",
+  "description": "Gray counter with swapped XOR operand order (b >> 1) ^ b plus cdc_gray attribute",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_gray_xor_swapped",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-GRAY",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

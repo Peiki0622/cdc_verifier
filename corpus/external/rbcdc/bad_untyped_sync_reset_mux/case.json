@@ -1,0 +1,49 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_untyped_sync_reset_mux",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_untyped_sync_reset_mux` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_untyped_sync_reset_mux",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-011"
+    ],
+    "upstream_expected_rules": [
+      "CDC-011"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "untyped input sync-reset mux emits Warning [CDC-010] (`verdict=pass` in engineer profile; promoted to Error in benchmark profile)",
+    "upstream_verdict_override": "fail"
+  },
+  "design": {
+    "top": "bad_untyped_sync_reset_mux",
+    "files": [
+      "bad_untyped_sync_reset_mux.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_untyped_sync_reset_mux.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "require": [
+      {
+        "rule": "CDC-010",
+        "min": 2,
+        "severity": "warning"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,53 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_virtual_clock_io",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_virtual_clock_io` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_virtual_clock_io",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-001",
+      "CDC-024",
+      "CDC-025"
+    ],
+    "upstream_expected_rules": [
+      "CDC-001",
+      "CDC-024"
+    ],
+    "upstream_silent_rules": [
+      "CDC-025"
+    ]
+  },
+  "design": {
+    "top": "bad_virtual_clock_io",
+    "files": [
+      "bad_virtual_clock_io.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_virtual_clock_io.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002"
+      },
+      {
+        "rule": "CDC-011"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

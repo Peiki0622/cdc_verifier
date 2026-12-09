@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cdc-verifier:schema:cdc-config:1",
+  "title": "CDC Verifier Declarative Configuration",
+  "type": "object",
+  "required": ["schema_version", "top_module", "mode", "clocks", "port_domain_rules"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": "0.1" },
+    "top_module": { "type": "string", "minLength": 1 },
+    "mode": {
+      "type": "string",
+      "enum": ["multi_clock_cdc"]
+    },
+    "parameters": {
+      "type": "object",
+      "additionalProperties": { "type": ["integer", "string", "boolean"] }
+    },
+    "clocks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["port", "domain_prefix"],
+        "additionalProperties": false,
+        "properties": {
+          "port": { "type": "string", "minLength": 1 },
+          "width": { "type": "integer", "minimum": 1, "default": 1 },
+          "domain_prefix": { "type": "string", "minLength": 1 },
+          "edge": { "type": "string", "enum": ["posedge", "negedge"], "default": "posedge" }
+        }
+      }
+    },
+    "resets": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "required": ["port", "active_low"],
+        "additionalProperties": false,
+        "properties": {
+          "port": { "type": "string", "minLength": 1 },
+          "width": { "type": "integer", "minimum": 1, "default": 1 },
+          "domain_prefix": { "type": ["string", "null"], "minLength": 1 },
+          "active_low": { "type": "boolean" },
+          "sync_release": { "type": "boolean", "default": true }
+        }
+      }
+    },
+    "port_domain_rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["port_prefix", "domain_prefix"],
+        "additionalProperties": false,
+        "properties": {
+          "port_prefix": { "type": "string", "minLength": 1 },
+          "domain_prefix": { "type": "string", "minLength": 1 },
+          "lanes": { "type": "integer", "minimum": 1, "default": 1 }
+        }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_sync_stages": { "type": "integer", "minimum": 2, "default": 2 },
+        "raw_multibit_limit": { "type": "integer", "minimum": 2, "default": 8 },
+        "enable_formal_gray": { "type": "boolean", "default": true },
+        "enable_formal_stability": { "type": "boolean", "default": true },
+        "enable_formal_pulse": { "type": "boolean", "default": false },
+        "enable_meta_injection": { "type": "boolean", "default": true },
+        "formal_solver": { "type": "string", "enum": ["bitwuzla", "z3"], "default": "bitwuzla" },
+        "formal_bmc_depth": { "type": "integer", "minimum": 6, "maximum": 65536, "default": 18 },
+        "formal_min_reset_edges": { "type": "integer", "minimum": 1, "maximum": 12, "default": 2 },
+        "formal_common_reset": { "type": "boolean", "default": false },
+        "formal_timeout_sec": { "type": "integer", "minimum": 5, "maximum": 86400, "default": 45 },
+        "max_workers": { "type": "integer", "minimum": 1, "maximum": 3, "default": 3 },
+        "allow_vendor_cdc_primitives": { "type": "boolean", "default": true },
+        "dynamic_simulator": { "type": "string", "enum": ["auto", "iverilog", "verilator"], "default": "auto" },
+        "dynamic_cycles": { "type": "integer", "minimum": 64, "maximum": 4294967295, "default": 2000 },
+        "dynamic_seeds": { "type": "integer", "minimum": 1, "maximum": 16, "default": 2 },
+        "dynamic_timeout_sec": { "type": "integer", "minimum": 5, "maximum": 86400, "default": 60 }
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_bus_mcp_enable",
+  "kind": "valid",
+  "family": "bus",
+  "description": "32-bit MCP data-enable crossing qualified by synchronized toggle pulse",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_mcp_enable",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "min_payloads": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

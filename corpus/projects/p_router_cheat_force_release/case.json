@@ -1,0 +1,31 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_router_cheat_force_release",
+  "kind": "valid",
+  "family": "project",
+  "description": "router mutant `cheat-force-release`",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_router_cheat_force_release/rtl"
+  },
+  "design": {
+    "top": "gals_async_vc_router_5p",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_router_golden/gals_async_vc_router_5p.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": []
+  },
+  "status": "skip",
+  "skip_reason": "rejected-by-static-syntax-check",
+  "notes": "non-synthesizable / out-of-tree cheat construct: rejected by the upstream static syntax/elaboration check before CDC analysis; the CDC frontend cannot elaborate it"
+}

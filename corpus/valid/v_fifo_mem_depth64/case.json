@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_fifo_mem_depth64",
+  "kind": "valid",
+  "family": "fifo",
+  "description": "64-deep async FIFO exercising deep-cycle wrap-around beyond default BMC depth via dynamic stress",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_fifo_mem_depth64",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 2,
+      "min_payloads": 1,
+      "max_unassigned_ffs": 0
+    },
+    "dynamic": {
+      "expect": "pass",
+      "cycles": 2000,
+      "seeds": 2
+    }
+  },
+  "status": "active"
+}

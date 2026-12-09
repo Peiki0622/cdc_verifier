@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_bus_gray_counter4",
+  "kind": "valid",
+  "family": "bus",
+  "description": "4-bit Gray-coded counter crossing via 2-FF synchronizer",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_gray_counter4",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-GRAY",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

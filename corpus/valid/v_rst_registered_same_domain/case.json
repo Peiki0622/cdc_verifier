@@ -1,0 +1,34 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_rst_registered_same_domain",
+  "kind": "valid",
+  "family": "reset",
+  "description": "Same-domain registered reset flop driven by local reset synchronizer",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_rst_registered_same_domain",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

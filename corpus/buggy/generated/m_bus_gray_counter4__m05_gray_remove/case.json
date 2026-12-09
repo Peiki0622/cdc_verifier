@@ -1,0 +1,37 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_bus_gray_counter4__m05_gray_remove",
+  "kind": "buggy",
+  "family": "bus",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_bus_gray_counter4",
+    "operator": "M05",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_gray_counter4",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-004"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

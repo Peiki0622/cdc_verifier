@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_single_fanout_after_tail",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "Legal multi-fanout after stage-2 synchronizer tail (must not fire CDC-005)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_fanout_after_tail",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "forbid": [
+      "CDC-005"
+    ],
+    "plan": {
+      "min_sync_chains": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

@@ -1,0 +1,31 @@
+{
+  "schema_version": "0.1",
+  "top_module": "b_rst_polarity_mismatch",
+  "mode": "multi_clock_cdc",
+  "clocks": [
+    {
+      "port": "clk_a",
+      "domain_prefix": "A"
+    }
+  ],
+  "resets": [
+    {
+      "port": "rst_n",
+      "domain_prefix": "A",
+      "active_low": true,
+      "sync_release": true
+    }
+  ],
+  "port_domain_rules": [
+    {
+      "port_prefix": "d_in",
+      "domain_prefix": "A",
+      "lanes": 1
+    },
+    {
+      "port_prefix": "q_out",
+      "domain_prefix": "A",
+      "lanes": 1
+    }
+  ]
+}

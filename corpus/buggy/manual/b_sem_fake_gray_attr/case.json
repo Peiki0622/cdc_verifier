@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_sem_fake_gray_attr",
+  "kind": "buggy",
+  "family": "semantic",
+  "description": "Binary counter falsely annotated (* cdc_gray *) crossing 2-FF bus synchronizer (caught by formal OBL-GRAY)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_sem_fake_gray_attr",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-004"
+      }
+    ],
+    "plan": {
+      "min_gray_buses": 1
+    },
+    "formal": {
+      "obligation": "OBL-GRAY",
+      "expect": "cex"
+    }
+  },
+  "status": "active"
+}

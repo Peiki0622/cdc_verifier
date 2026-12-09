@@ -1,0 +1,41 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.combo_before_sync",
+  "kind": "buggy",
+  "family": "external",
+  "description": "crux design `combo_before_sync` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/combo_before_sync.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "combo_before_sync",
+    "files": [
+      "combo_before_sync.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-003"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

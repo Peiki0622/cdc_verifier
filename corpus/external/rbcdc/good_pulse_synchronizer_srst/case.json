@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_pulse_synchronizer_srst",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_pulse_synchronizer_srst` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_pulse_synchronizer_srst",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-013"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-013"
+    ]
+  },
+  "design": {
+    "top": "good_pulse_synchronizer_srst",
+    "files": [
+      "good_pulse_synchronizer_srst.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_pulse_synchronizer_srst.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.clock_combine_gate",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `clock_combine_gate` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/clock_combine_gate",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [],
+    "upstream_expected_rules": [
+      "CDC-023"
+    ],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "clock_combine_gate",
+    "files": [
+      "clock_combine_gate.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "clock_combine_gate.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-008"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,34 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_io_typed_sync_reset",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "Synchronous reset and data inputs typed via set_input_delay (CDC-010 clean)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_io_typed_sync_reset",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

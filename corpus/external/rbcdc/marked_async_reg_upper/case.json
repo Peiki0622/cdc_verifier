@@ -1,0 +1,47 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.marked_async_reg_upper",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `marked_async_reg_upper` (upstream status: marker)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/marked_async_reg_upper",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-001"
+    ],
+    "upstream_expected_rules": [
+      "CDC-001"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "single-flop capture marked ASYNC_REG; in cdc-verify RTL attributes declare intent but never waive depth (a benchmark candidate could otherwise hide violations)",
+    "upstream_verdict_override": "pass"
+  },
+  "design": {
+    "top": "marked_async_reg_upper",
+    "files": [
+      "marked_async_reg_upper.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "marked_async_reg_upper.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,48 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_primary_reset_unsynced",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_primary_reset_unsynced` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_primary_reset_unsynced",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "RDC-008",
+      "RDC-001"
+    ],
+    "upstream_expected_rules": [
+      "RDC-008"
+    ],
+    "upstream_silent_rules": [
+      "RDC-001"
+    ]
+  },
+  "design": {
+    "top": "bad_primary_reset_unsynced",
+    "files": [
+      "bad_primary_reset_unsynced.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_primary_reset_unsynced.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

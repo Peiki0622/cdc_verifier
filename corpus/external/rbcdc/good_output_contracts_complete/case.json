@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_output_contracts_complete",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_output_contracts_complete` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_output_contracts_complete",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-025"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-025"
+    ],
+    "mapping_override": "the unread `slow_q` flop clocked by `div_q` lacks `(* keep *)` (unlike `bad_output_missing_contract`) and is pruned by `opt_clean`, leaving `div_o` as an uncontracted toggle flop with no declared or observed clock use (Warning [CDC-011])"
+  },
+  "design": {
+    "top": "good_output_contracts_complete",
+    "files": [
+      "good_output_contracts_complete.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_output_contracts_complete.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*",
+      "CDC-011"
+    ]
+  },
+  "status": "active"
+}

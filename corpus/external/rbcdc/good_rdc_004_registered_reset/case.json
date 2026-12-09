@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_rdc_004_registered_reset",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_rdc_004_registered_reset` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_rdc_004_registered_reset",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "RDC-002",
+      "RDC-004"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "RDC-002",
+      "RDC-004"
+    ]
+  },
+  "design": {
+    "top": "good_rdc_004_registered_reset",
+    "files": [
+      "good_rdc_004_registered_reset.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_rdc_004_registered_reset.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

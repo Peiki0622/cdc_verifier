@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_bus_gray_counter8_param",
+  "kind": "valid",
+  "family": "bus",
+  "description": "Parameterized Gray counter overridden to W=8 via design.params",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_gray_counter8_param",
+    "files": [
+      "dut.sv"
+    ],
+    "params": {
+      "W": 8
+    }
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 8,
+      "min_gray_buses": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-GRAY",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

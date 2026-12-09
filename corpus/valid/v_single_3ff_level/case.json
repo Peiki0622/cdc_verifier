@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_single_3ff_level",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "3-FF level synchronizer checked with min_sync_stages=3",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_3ff_level",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ],
+    "options": {
+      "min_sync_stages": 3
+    }
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

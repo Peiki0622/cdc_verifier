@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_fifo_cummings_comb_read__m03_stage1_fanout",
+  "kind": "buggy",
+  "family": "fifo",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_fifo_cummings_comb_read",
+    "operator": "M03",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_fifo_cummings_comb_read",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-005"
+      }
+    ],
+    "allow": [
+      "CDC-001"
+    ]
+  },
+  "status": "active"
+}

@@ -1,0 +1,191 @@
+{
+  "schema": "cdc-corpus-rule-map/1",
+  "sources": {
+    "rtl-buddy-cdc": {
+      "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+      "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+      "license": "BSD-3-Clause"
+    },
+    "crux": {
+      "repo": "https://github.com/jyrj/crux",
+      "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+      "license": "Apache-2.0"
+    }
+  },
+  "rtl-buddy-cdc": {
+    "CDC-001": {
+      "ours": "CDC-001|CDC-002",
+      "meaning": "unsynchronized control crossing"
+    },
+    "CDC-002": {
+      "ours": "CDC-001|CDC-002",
+      "meaning": "insufficient synchronizer depth (cdc-verify: CDC-002 only with synchronizer intent)"
+    },
+    "CDC-003": {
+      "ours": "CDC-003",
+      "meaning": "combinational logic before synchronizer"
+    },
+    "CDC-004": {
+      "ours": "CDC-001|CDC-002|CDC-004",
+      "meaning": "bus crossing without gating or Gray coding"
+    },
+    "CDC-005": {
+      "ours": "formal:OBL-RECONV",
+      "meaning": "reconvergent synchronizers"
+    },
+    "CDC-006": {
+      "ours": "CDC-003",
+      "meaning": "glitchy combinational source on a control crossing"
+    },
+    "CDC-007": {
+      "ours": "RDC-002",
+      "meaning": "async reset crossing (legacy ID of RDC-001)"
+    },
+    "CDC-008": {
+      "ours": "CDC-008",
+      "meaning": "clock used as data"
+    },
+    "CDC-009": {
+      "ours": "formal:OBL-PULSE",
+      "meaning": "pulse width / fast-to-slow loss"
+    },
+    "CDC-010": {
+      "ours": "CDC-008",
+      "meaning": "glitch on the clock network"
+    },
+    "CDC-011": {
+      "ours": "CDC-010",
+      "meaning": "unconstrained primary input captured by clocked logic"
+    },
+    "CDC-012": {
+      "ours": "formal:OBL-STABILITY",
+      "meaning": "functional data-hold on gated multi-bit crossing"
+    },
+    "CDC-013": {
+      "ours": "formal:OBL-PULSE",
+      "meaning": "fast-to-slow event loss on toggle synchronizer"
+    },
+    "CDC-014": {
+      "ours": "CDC-005",
+      "meaning": "combinational logic between synchronizer stages"
+    },
+    "CDC-015": {
+      "ours": "RDC-002",
+      "meaning": "sync chain reset from a foreign domain"
+    },
+    "CDC-016": {
+      "ours": "CDC-005",
+      "meaning": "opposite-edge synchronizer"
+    },
+    "CDC-017": {
+      "ours": "CDC-009",
+      "meaning": "transparent latch in CDC path"
+    },
+    "CDC-018": {
+      "ours": "none",
+      "meaning": "cascaded synchronizer smell"
+    },
+    "CDC-019": {
+      "ours": "formal:OBL-RECONV",
+      "meaning": "independently synced one-hot decode"
+    },
+    "CDC-020": {
+      "ours": "formal:OBL-RECONV",
+      "meaning": "sliced-bus reconvergence"
+    },
+    "CDC-021": {
+      "ours": "SETUP-001|SETUP-002",
+      "meaning": "flop clock from undeclared port"
+    },
+    "CDC-022": {
+      "ours": "CDC-002",
+      "meaning": "CDC primitive with insufficient depth"
+    },
+    "CDC-023": {
+      "ours": "CDC-008",
+      "meaning": "clock net combining two declared clocks"
+    },
+    "CDC-024": {
+      "ours": "CDC-011",
+      "meaning": "output launched async to its set_output_delay clock"
+    },
+    "CDC-025": {
+      "ours": "CDC-011",
+      "meaning": "output async merge or missing set_output_delay contract"
+    },
+    "CDC-026": {
+      "ours": "CDC-001|CDC-002",
+      "meaning": "dual-clock memory read without synchronized control"
+    },
+    "RDC-001": {
+      "ours": "RDC-002",
+      "meaning": "async reset crossing without reset synchronizer"
+    },
+    "RDC-002": {
+      "ours": "RDC-004",
+      "meaning": "reset polarity mismatch"
+    },
+    "RDC-003": {
+      "ours": "CDC-001|CDC-002",
+      "meaning": "sync reset crossing (sync reset is a data input)"
+    },
+    "RDC-004": {
+      "ours": "RDC-003",
+      "meaning": "reset driven by combinational logic"
+    },
+    "RDC-005": {
+      "ours": "RDC-003",
+      "meaning": "multiple reset sources on one flop"
+    },
+    "RDC-006": {
+      "ours": "RDC-003",
+      "meaning": "muxed async reset without local synchronizer"
+    },
+    "RDC-007": {
+      "ours": "RDC-005",
+      "meaning": "reset synchronizer deassertion polarity reversed"
+    },
+    "RDC-008": {
+      "ours": "RDC-002",
+      "meaning": "primary reset deassertion not synchronized"
+    }
+  },
+  "crux": {
+    "UNSYNC_CDC": {
+      "ours": "CDC-001|CDC-002",
+      "meaning": "unsynchronized single-bit crossing"
+    },
+    "SINGLE_BIT_CDC": {
+      "ours": "CDC-001|CDC-002",
+      "meaning": "unsynchronized or shallow single-bit crossing"
+    },
+    "MULTI_BIT_CDC": {
+      "ours": "CDC-001|CDC-002|CDC-004",
+      "meaning": "multi-bit bus crossing without Gray coding or qualifier"
+    },
+    "COMBO_BEFORE_SYNC": {
+      "ours": "CDC-003",
+      "meaning": "combinational logic before synchronizer stage-1"
+    },
+    "GLITCH_CDC": {
+      "ours": "CDC-003",
+      "meaning": "combinational glitch source feeding crossing"
+    },
+    "RECONVERGENCE_CDC": {
+      "ours": "formal:OBL-RECONV",
+      "meaning": "reconvergence of independently synchronized signals"
+    },
+    "MISSING_RESET_SYNC": {
+      "ours": "RDC-001|RDC-002|RDC-003",
+      "meaning": "asynchronous reset crossing without synchronizer"
+    },
+    "RDC_MISSING_SYNC": {
+      "ours": "RDC-001|RDC-002|RDC-003",
+      "meaning": "missing reset synchronizer"
+    },
+    "CLOCK_MUX_CDC": {
+      "ours": "CDC-008",
+      "meaning": "clock mux or clock network hazard"
+    }
+  }
+}

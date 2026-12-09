@@ -1,0 +1,39 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_io_unconstrained_two_domains",
+  "kind": "buggy",
+  "family": "bus",
+  "description": "Unconstrained input bus captured directly in two asynchronous clock domains (CDC-010)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_io_unconstrained_two_domains",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-010",
+        "sink_glob": "raw_in"
+      }
+    ],
+    "allow": [
+      "SETUP-003"
+    ]
+  },
+  "status": "active"
+}

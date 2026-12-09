@@ -1,0 +1,48 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_bus_quasi_static_cfg",
+  "kind": "valid",
+  "family": "bus",
+  "description": "Quasi-static configuration register annotated with (* cdc_static *)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_bus_quasi_static_cfg",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": {
+      "engineer": "pass",
+      "benchmark": "fail"
+    },
+    "require": [
+      {
+        "rule": "CDC-001",
+        "min": 1,
+        "severity": "error",
+        "profile": "benchmark"
+      }
+    ],
+    "allow_warnings": [],
+    "forbid": [
+      "CDC-004"
+    ],
+    "plan": {
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

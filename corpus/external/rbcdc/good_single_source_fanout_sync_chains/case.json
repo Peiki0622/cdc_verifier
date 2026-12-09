@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.good_single_source_fanout_sync_chains",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `good_single_source_fanout_sync_chains` (upstream status: positive)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/good_single_source_fanout_sync_chains",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-005"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-005"
+    ]
+  },
+  "design": {
+    "top": "good_single_source_fanout_sync_chains",
+    "files": [
+      "good_single_source_fanout_sync_chains.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "good_single_source_fanout_sync_chains.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

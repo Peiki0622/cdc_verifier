@@ -1,0 +1,35 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_io_output_merge_synced",
+  "kind": "valid",
+  "family": "single_bit",
+  "description": "Cross-domain flag synchronized via 2-FF before output OR, plus non-merging per-bit vector concatenation (CDC-011 clean)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_io_output_merge_synced",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 1,
+      "max_unassigned_ffs": 0
+    }
+  },
+  "status": "active"
+}

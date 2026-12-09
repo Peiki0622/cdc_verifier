@@ -1,0 +1,47 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.multi_clock_blackbox",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `multi_clock_blackbox` (upstream status: auxiliary)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/multi_clock_blackbox",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-004",
+      "CDC-001"
+    ],
+    "upstream_expected_rules": [
+      "CDC-004"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "flat run of the dual-clock block (upstream flat expectation CDC-004/CDC-001)"
+  },
+  "design": {
+    "top": "top",
+    "files": [
+      "multi_clock_blackbox.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "multi_clock_blackbox.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002|CDC-004"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_single_2ff_level__m04_stage_corrupt_neg",
+  "kind": "buggy",
+  "family": "single_bit",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_single_2ff_level",
+    "operator": "M04",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_single_2ff_level",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-005"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

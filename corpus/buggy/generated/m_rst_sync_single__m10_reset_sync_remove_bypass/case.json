@@ -1,0 +1,38 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_rst_sync_single__m10_reset_sync_remove_bypass",
+  "kind": "buggy",
+  "family": "reset",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_rst_sync_single",
+    "operator": "M10",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_rst_sync_single",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-002",
+        "sink_glob": "*q_out*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

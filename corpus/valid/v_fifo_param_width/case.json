@@ -1,0 +1,44 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_fifo_param_width",
+  "kind": "valid",
+  "family": "fifo",
+  "description": "Parameterized async FIFO overridden with DW=16, AW=3 via design.params",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_fifo_param_width",
+    "files": [
+      "dut.sv"
+    ],
+    "params": {
+      "DW": 16,
+      "AW": 3
+    }
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_gray_buses": 2,
+      "min_payloads": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-FIFO",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "v_hs_2phase_nrz",
+  "kind": "valid",
+  "family": "handshake",
+  "description": "2-phase NRZ toggle handshake with 16-bit payload",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_hs_2phase_nrz",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [],
+    "plan": {
+      "min_sync_chains": 2,
+      "min_payloads": 1,
+      "max_unassigned_ffs": 0
+    },
+    "formal": {
+      "obligation": "OBL-HANDSHAKE",
+      "expect": "proven"
+    }
+  },
+  "status": "active"
+}

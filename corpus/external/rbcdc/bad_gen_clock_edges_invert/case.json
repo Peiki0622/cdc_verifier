@@ -1,0 +1,45 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_gen_clock_edges_invert",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_gen_clock_edges_invert` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_gen_clock_edges_invert",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-001"
+    ],
+    "upstream_expected_rules": [
+      "CDC-001"
+    ],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "bad_gen_clock_edges_invert",
+    "files": [
+      "bad_gen_clock_edges_invert.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_gen_clock_edges_invert.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,50 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_opposite_edge_sync",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_opposite_edge_sync` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_opposite_edge_sync",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-016",
+      "CDC-001",
+      "CDC-002"
+    ],
+    "upstream_expected_rules": [
+      "CDC-016"
+    ],
+    "upstream_silent_rules": [
+      "CDC-001",
+      "CDC-002"
+    ]
+  },
+  "design": {
+    "top": "bad_opposite_edge_sync",
+    "files": [
+      "bad_opposite_edge_sync.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_opposite_edge_sync.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-005"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

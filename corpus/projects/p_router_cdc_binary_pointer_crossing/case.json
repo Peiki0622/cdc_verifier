@@ -1,0 +1,33 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "p_router_cdc_binary_pointer_crossing",
+  "kind": "buggy",
+  "family": "project",
+  "description": "router mutant `cdc-binary-pointer-crossing`",
+  "origin": {
+    "type": "project",
+    "path": "corpus/projects/p_router_cdc_binary_pointer_crossing/rtl"
+  },
+  "design": {
+    "top": "gals_async_vc_router_5p",
+    "filelist": "rtl/filelist.f"
+  },
+  "constraints": {
+    "config": "../p_router_golden/gals_async_vc_router_5p.cdc.json"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-004"
+      }
+    ]
+  },
+  "status": "active"
+}

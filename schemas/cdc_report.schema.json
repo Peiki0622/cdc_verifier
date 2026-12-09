@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cdc-verifier:schema:cdc-report:1",
+  "title": "CDC Verifier Unified Report",
+  "type": "object",
+  "required": ["schema_version", "top_module", "verdict", "engines", "findings", "metrics"],
+  "if": {
+    "properties": {
+      "schema_version": { "const": "0.2" }
+    },
+    "required": ["schema_version"]
+  },
+  "then": {
+    "required": ["profile", "reason"]
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "type": "string", "enum": ["0.1", "0.2"] },
+    "top_module": { "type": "string" },
+    "profile": { "type": "string", "enum": ["engineer", "benchmark"] },
+    "verdict": { "type": "string", "enum": ["pass", "fail", "inconclusive", "error"] },
+    "reason": { "type": "string" },
+    "engines": {
+      "type": "object",
+      "required": ["structural", "formal", "dynamic"],
+      "additionalProperties": false,
+      "properties": {
+        "setup": { "type": "string", "enum": ["pass", "fail", "skip", "error"] },
+        "structural": { "type": "string", "enum": ["pass", "fail", "skip", "error"] },
+        "formal": { "type": "string", "enum": ["pass", "fail", "bounded_pass", "timeout", "skip", "error"] },
+        "dynamic": { "type": "string", "enum": ["pass", "fail", "timeout", "skip", "error"] }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "suppressed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["finding", "source", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "finding": { "$ref": "#/$defs/finding" },
+          "source": { "type": "string" },
+          "reason": { "type": "string" },
+          "owner": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "carried_over": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "baseline": {
+      "type": ["object", "null"],
+      "required": ["baseline_path", "new_count", "carried_over_count", "resolved_count"],
+      "additionalProperties": false,
+      "properties": {
+        "baseline_path": { "type": "string" },
+        "new_count": { "type": "integer", "minimum": 0 },
+        "carried_over_count": { "type": "integer", "minimum": 0 },
+        "resolved_count": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "formal": {
+      "type": ["object", "null"],
+      "required": [
+        "results",
+        "obligations",
+        "proven",
+        "bounded_pass",
+        "counterexamples",
+        "timeouts",
+        "unknown",
+        "tool_errors",
+        "skipped",
+        "equiv_classes",
+        "equiv_reduced",
+        "elapsed_ms"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "obligation_id",
+              "kind",
+              "src_domain",
+              "dst_domain",
+              "sink",
+              "outcome",
+              "engine",
+              "elapsed_ms",
+              "cover_hits"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "obligation_id": { "type": "string" },
+              "kind": {
+                "type": "string",
+                "enum": ["gray", "stability", "pulse", "handshake", "fifo", "reconvergence"]
+              },
+              "src_domain": { "type": "string" },
+              "dst_domain": { "type": "string" },
+              "sink": { "type": "string" },
+              "outcome": {
+                "type": "string",
+                "enum": [
+                  "proven",
+                  "bounded_pass",
+                  "counterexample",
+                  "timeout",
+                  "unknown",
+                  "tool_error",
+                  "skipped"
+                ]
+              },
+              "engine": { "type": "string" },
+              "elapsed_ms": { "type": "integer", "minimum": 0 },
+              "vcd": { "type": ["string", "null"] },
+              "cover_hits": { "type": "integer", "minimum": 0 },
+              "log_tail": { "type": "string" },
+              "src_loc": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "obligations": { "type": "integer", "minimum": 0 },
+        "proven": { "type": "integer", "minimum": 0 },
+        "bounded_pass": { "type": "integer", "minimum": 0 },
+        "counterexamples": { "type": "integer", "minimum": 0 },
+        "timeouts": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 },
+        "tool_errors": { "type": "integer", "minimum": 0 },
+        "skipped": { "type": "integer", "minimum": 0 },
+        "equiv_classes": { "type": "integer", "minimum": 0 },
+        "equiv_reduced": { "type": "integer", "minimum": 0 },
+        "elapsed_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "dynamic": {
+      "type": ["object", "null"],
+      "required": [
+        "outcome",
+        "simulator",
+        "cycles",
+        "seeds_run",
+        "jitter_chains",
+        "x_windows",
+        "monitors",
+        "activity_hits",
+        "violations",
+        "elapsed_ms"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": { "type": "string", "enum": ["pass", "fail", "timeout", "tool_error", "skipped"] },
+        "simulator": { "type": "string" },
+        "cycles": { "type": "integer", "minimum": 0 },
+        "seeds_run": { "type": "integer", "minimum": 0 },
+        "jitter_chains": { "type": "integer", "minimum": 0 },
+        "x_windows": { "type": "integer", "minimum": 0 },
+        "monitors": { "type": "integer", "minimum": 0 },
+        "activity_hits": { "type": "integer", "minimum": 0 },
+        "covered_obligations": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" }
+        },
+        "violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule_code", "monitor_id", "src_domain", "dst_domain", "sink", "seed", "sim_time"],
+            "additionalProperties": false,
+            "properties": {
+              "rule_code": { "type": "string" },
+              "monitor_id": { "type": "string" },
+              "src_domain": { "type": "string" },
+              "dst_domain": { "type": "string" },
+              "sink": { "type": "string" },
+              "seed": { "type": "integer", "minimum": 0 },
+              "sim_time": { "type": "integer", "minimum": 0 },
+              "vcd": { "type": ["string", "null"] },
+              "src_loc": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "log_tail": { "type": "string" },
+        "elapsed_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["engine", "severity", "code", "sink", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "engine": { "type": "string", "enum": ["setup", "structural", "rdc", "formal", "dynamic"] },
+        "severity": { "type": "string", "enum": ["error", "warning", "info"] },
+        "code": { "type": "string" },
+        "src_domain": { "type": ["string", "null"] },
+        "dst_domain": { "type": ["string", "null"] },
+        "source": { "type": ["string", "null"] },
+        "sink": { "type": "string" },
+        "detail": { "type": "string" },
+        "src_loc": { "type": ["string", "null"] },
+        "witness": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

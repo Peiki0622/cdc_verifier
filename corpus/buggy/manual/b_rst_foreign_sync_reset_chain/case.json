@@ -1,0 +1,37 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_rst_foreign_sync_reset_chain",
+  "kind": "buggy",
+  "family": "reset",
+  "description": "2-FF synchronizer chain asynchronously reset by a flop from a foreign clock domain",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_rst_foreign_sync_reset_chain",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-002",
+        "src_domain": "clk_a",
+        "dst_domain": "clk_b"
+      }
+    ]
+  },
+  "status": "active"
+}

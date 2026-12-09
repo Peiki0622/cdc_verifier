@@ -1,0 +1,43 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "crux.engineer_scenario",
+  "kind": "buggy",
+  "family": "external",
+  "description": "crux design `engineer_scenario` (SDC authored by cdc_verifier unless copied from upstream constraints/)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/jyrj/crux",
+    "commit": "692460bd3c562415ca4e1a33fa85274d26880609",
+    "path": "tests/designs/engineer_scenario.v",
+    "license": "Apache-2.0",
+    "upstream_rules": [],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": []
+  },
+  "design": {
+    "top": "soc_subsystem",
+    "files": [
+      "engineer_scenario.v"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002|CDC-004",
+        "sink_glob": "*spi*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active",
+  "notes": "upstream comment: SPI command crosses PER -> DMA without any synchronization"
+}

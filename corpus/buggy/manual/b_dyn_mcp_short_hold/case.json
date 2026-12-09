@@ -1,0 +1,45 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_dyn_mcp_short_hold",
+  "kind": "buggy",
+  "family": "bus",
+  "description": "Open-loop MCP bus whose hold timer expires before slow destination strobe, caught by 4-state X-window & dynamic monitor (CDC-012)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_dyn_mcp_short_hold",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-012"
+      }
+    ],
+    "plan": {
+      "min_sync_chains": 1,
+      "min_payloads": 1
+    },
+    "dynamic": {
+      "expect": "fail",
+      "simulator": "iverilog",
+      "cycles": 800,
+      "seeds": 2
+    }
+  },
+  "status": "active"
+}

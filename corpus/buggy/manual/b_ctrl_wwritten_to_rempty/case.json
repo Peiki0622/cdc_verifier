@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_ctrl_wwritten_to_rempty",
+  "kind": "buggy",
+  "family": "fifo",
+  "description": "Write-domain flag w_written_q directly gates read-domain rempty control cone",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_ctrl_wwritten_to_rempty",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001",
+        "sink_glob": "*rempty*"
+      }
+    ]
+  },
+  "status": "active"
+}

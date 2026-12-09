@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_io_output_async_merge",
+  "kind": "buggy",
+  "family": "single_bit",
+  "description": "Output port combinationally merges asynchronous registers from clk_a and clk_b (CDC-011)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_io_output_async_merge",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-011",
+        "sink_glob": "irq_out"
+      }
+    ]
+  },
+  "status": "active"
+}

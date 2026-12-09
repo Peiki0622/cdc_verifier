@@ -1,0 +1,36 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "b_rst_sync_deassert_stuck",
+  "kind": "buggy",
+  "family": "reset",
+  "description": "Reset synchronizer stage-1 shifts constant 0 matching active-low reset value, sticking q_out in reset forever (RDC-005)",
+  "origin": {
+    "type": "self",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "b_rst_sync_deassert_stuck",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "RDC-005",
+        "sink_glob": "rs2"
+      }
+    ]
+  },
+  "status": "active"
+}

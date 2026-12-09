@@ -1,0 +1,42 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.marked_user_sync",
+  "kind": "valid",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `marked_user_sync` (upstream status: marker)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/marked_user_sync",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-001"
+    ],
+    "upstream_expected_rules": [],
+    "upstream_silent_rules": [
+      "CDC-001"
+    ]
+  },
+  "design": {
+    "top": "marked_user_sync",
+    "files": [
+      "marked_user_sync.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "marked_user_sync.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "pass",
+    "allow_warnings": [
+      "SETUP-*"
+    ]
+  },
+  "status": "active"
+}

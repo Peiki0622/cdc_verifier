@@ -1,0 +1,49 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "rbcdc.bad_handshake_ack_missing",
+  "kind": "buggy",
+  "family": "external",
+  "description": "rtl-buddy-cdc fixture `bad_handshake_ack_missing` (upstream status: negative)",
+  "origin": {
+    "type": "external",
+    "repo": "https://github.com/rtl-buddy/rtl-buddy-cdc",
+    "commit": "4325532c08933781e063868a724a81d4748c5d8c",
+    "path": "tests/fixtures/bad_handshake_ack_missing",
+    "license": "BSD-3-Clause",
+    "upstream_rules": [
+      "CDC-012",
+      "CDC-001",
+      "CDC-004"
+    ],
+    "upstream_expected_rules": [
+      "CDC-012"
+    ],
+    "upstream_silent_rules": [],
+    "mapping_override": "besides the CDC-012 data-hold issue (formal OBL-STABILITY), `status_q` is a plain single-flop capture that structural analysis must flag"
+  },
+  "design": {
+    "top": "bad_handshake_ack_missing",
+    "files": [
+      "bad_handshake_ack_missing.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "bad_handshake_ack_missing.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-001|CDC-002",
+        "sink_glob": "status*"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "cdc-corpus/1",
+  "id": "m_clk_glitchless_mux__m08_clock_misuse_mux",
+  "kind": "buggy",
+  "family": "clock",
+  "origin": {
+    "type": "mutant",
+    "seed": "v_clk_glitchless_mux",
+    "operator": "M08",
+    "license": "same-as-repo"
+  },
+  "design": {
+    "top": "v_clk_glitchless_mux",
+    "files": [
+      "dut.sv"
+    ]
+  },
+  "constraints": {
+    "sdc": "design.sdc"
+  },
+  "run": {
+    "profiles": [
+      "engineer",
+      "benchmark"
+    ]
+  },
+  "expect": {
+    "verdict": "fail",
+    "require": [
+      {
+        "rule": "CDC-008"
+      }
+    ],
+    "allow": []
+  },
+  "status": "active"
+}
