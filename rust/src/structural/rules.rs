@@ -9,9 +9,9 @@ use crate::setup::census::{reaches_only_async_reset_controls, SetupResult};
 use crate::setup::clock_tree::ClockAssignStatus;
 use crate::setup::domain_map::DomainId;
 use crate::structural::sync_detect::{
-    bit_has_attr_ci, canonical_equivalence_key, cell_or_q_has_attr_ci, peel_buf_only,
-    peel_hold_mux, single_flop_domain, sinks_through_srst, strip_trailing_bit_index,
-    StructuralOptions, SyncDetectionResult,
+    bit_has_attr_ci, canonical_equivalence_key, cell_or_q_has_attr_ci, is_quasi_static_bit,
+    peel_buf_only, peel_hold_mux, single_flop_domain, sinks_through_srst,
+    strip_trailing_bit_index, StructuralOptions, SyncDetectionResult,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -611,31 +611,6 @@ fn analyze_flop_chunk(
                     }
                     gmap
                 };
-            for (idx, &sr_bit) in hold.srst_bits.iter().enumerate() {
-                let before = enable_qualifiers.len();
-                syncs.collect_qualifiers_for(sr_bit, &mut enable_qualifiers);
-                srst_qualified |= enable_qualifiers.len() > before;
-                if fast_masks.may_reach_async(sr_bit, dst_dom) {
-                    let cached = cell_en_cache.entry(sr_bit).or_insert_with(|| {
-                        let (srcs, trunc) = trace_foreign_sources(
-                            nl, setup, syncs, dst_dom, sr_bit, opts, fast_masks,
-                        );
-                        if trunc {
-                            acc.truncated_cones += 1;
-                        }
-                        srcs
-                    });
-                    let gmap = hold
-                        .srst_guards
-                        .get(idx)
-                        .map(|g| eval_path_guards(g))
-                        .unwrap_or_default();
-                    for fs in cached.iter() {
-                        let outer_q = gmap.get(&fs.src_domain).cloned();
-                        enable_foreign_sources.push((sr_bit, fs.clone(), outer_q));
-                    }
-                }
-            }
             for (idx, &en_bit) in hold.enable_bits.iter().enumerate() {
                 syncs.collect_qualifiers_for(en_bit, &mut enable_qualifiers);
                 if fast_masks.may_reach_async(en_bit, dst_dom) {
@@ -656,6 +631,48 @@ fn analyze_flop_chunk(
                     for fs in cached.iter() {
                         let outer_q = gmap.get(&fs.src_domain).cloned();
                         enable_foreign_sources.push((en_bit, fs.clone(), outer_q));
+                    }
+                }
+            }
+            let en_gates_srst = ff.en_bit.is_some()
+                && (dst_cell.kind != CellKind::Sdffe
+                    || mem_param_usize(dst_cell, "SRST_OVER_CE", 0) == 0);
+            for (idx, &sr_bit) in hold.srst_bits.iter().enumerate() {
+                let before = enable_qualifiers.len();
+                syncs.collect_qualifiers_for(sr_bit, &mut enable_qualifiers);
+                srst_qualified |= enable_qualifiers.len() > before;
+                if fast_masks.may_reach_async(sr_bit, dst_dom) {
+                    let cached = cell_en_cache.entry(sr_bit).or_insert_with(|| {
+                        let (srcs, trunc) = trace_foreign_sources(
+                            nl, setup, syncs, dst_dom, sr_bit, opts, fast_masks,
+                        );
+                        if trunc {
+                            acc.truncated_cones += 1;
+                        }
+                        srcs
+                    });
+                    let mut gmap = hold
+                        .srst_guards
+                        .get(idx)
+                        .map(|g| eval_path_guards(g))
+                        .unwrap_or_default();
+                    if en_gates_srst {
+                        if let Some(en_b) = ff.en_bit.filter(|b| !b.is_const()) {
+                            let _ = conj_clean_mask_bit(
+                                nl,
+                                en_b,
+                                dst_dom,
+                                syncs,
+                                fast_masks,
+                                &mut gmap,
+                                !ff.en_active_high,
+                                16,
+                            );
+                        }
+                    }
+                    for fs in cached.iter() {
+                        let outer_q = gmap.get(&fs.src_domain).cloned();
+                        enable_foreign_sources.push((sr_bit, fs.clone(), outer_q));
                     }
                 }
             }
@@ -1406,8 +1423,47 @@ fn conj_clean_mask_bit(
             let Some(&bb) = b_bits.get(bit_pos as usize) else {
                 return DomSet::empty();
             };
+            if let Some(sv) = crate::setup::reset_tree::eval_const_bit(nl, sb) {
+                return conj_clean_mask_bit(
+                    nl,
+                    if sv { bb } else { ab },
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    mask_qual_names,
+                    force_one,
+                    depth - 1,
+                );
+            }
             let pa = peel_buf_only(nl, ab);
             let pb = peel_buf_only(nl, bb);
+            // Yosys `proc_mux` leaves synthesis don't-care (`1'bx`) on unreachable `case`/`if`
+            // arms under an outer mux; treat `mux(1'bx, B, S)` transparently as `B` (and
+            // symmetrically `mux(A, 1'bx, S)` as `A`).
+            if pa == BitId::CONST_X && pb != BitId::CONST_X && pb != BitId::CONST_Z {
+                return conj_clean_mask_bit(
+                    nl,
+                    bb,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    mask_qual_names,
+                    force_one,
+                    depth - 1,
+                );
+            }
+            if pb == BitId::CONST_X && pa != BitId::CONST_X && pa != BitId::CONST_Z {
+                return conj_clean_mask_bit(
+                    nl,
+                    ab,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    mask_qual_names,
+                    force_one,
+                    depth - 1,
+                );
+            }
             let target_const = if force_one {
                 BitId::CONST_1
             } else {
@@ -1489,6 +1545,100 @@ fn conj_clean_mask_bit(
             );
             intersect_mask_qualifiers(ma, qa, mb, qb, mask_qual_names)
         }
+        _ if cell.kind == CellKind::Pmux => {
+            let (Some(s_bits), Some(a_bits), Some(b_bits)) = (
+                cell.input_bits("S"),
+                cell.input_bits("A"),
+                cell.input_bits("B"),
+            ) else {
+                return DomSet::empty();
+            };
+            let lanes = s_bits.len();
+            if lanes == 0 || b_bits.len() != lanes * out_width {
+                return DomSet::empty();
+            }
+            let Some(&ab) = a_bits.get(bit_pos as usize) else {
+                return DomSet::empty();
+            };
+            let target_const = if force_one {
+                BitId::CONST_1
+            } else {
+                BitId::CONST_0
+            };
+            let mut acc: Option<(DomSet, BTreeMap<DomainId, BTreeSet<String>>)> = None;
+            let pa = peel_buf_only(nl, ab);
+            if pa != target_const && pa != BitId::CONST_X {
+                let mut qa = BTreeMap::new();
+                let ma = conj_clean_mask_bit(
+                    nl,
+                    ab,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    &mut qa,
+                    force_one,
+                    depth - 1,
+                );
+                if ma.is_empty() {
+                    return DomSet::empty();
+                }
+                acc = Some((ma, qa));
+            }
+            for (lane, &sb) in s_bits.iter().enumerate() {
+                let bb = b_bits[lane * out_width + bit_pos as usize];
+                let pb = peel_buf_only(nl, bb);
+                if pb == target_const || pb == BitId::CONST_X {
+                    continue;
+                }
+                let mut ql = BTreeMap::new();
+                let ms = conj_clean_mask_bit(
+                    nl,
+                    sb,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    &mut ql,
+                    false,
+                    depth - 1,
+                );
+                let mb = conj_clean_mask_bit(
+                    nl,
+                    bb,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    &mut ql,
+                    force_one,
+                    depth - 1,
+                );
+                let ml = ms.union_with(&mb);
+                if ml.is_empty() {
+                    return DomSet::empty();
+                }
+                acc = match acc {
+                    None => Some((ml, ql)),
+                    Some((am, aq)) => {
+                        let mut merged_q = BTreeMap::new();
+                        let inter = intersect_mask_qualifiers(am, aq, ml, ql, &mut merged_q);
+                        if inter.is_empty() {
+                            return DomSet::empty();
+                        }
+                        Some((inter, merged_q))
+                    }
+                };
+            }
+            match acc {
+                Some((m, q)) => {
+                    for (d, names) in q {
+                        if m.contains(d) {
+                            mask_qual_names.entry(d).or_default().extend(names);
+                        }
+                    }
+                    m
+                }
+                None => DomSet::empty(),
+            }
+        }
         "$reduce_and" => {
             let Some(a_bits) = cell.input_bits("A") else {
                 return DomSet::empty();
@@ -1546,7 +1696,7 @@ fn conj_clean_mask_bit(
                     depth - 1,
                 );
             }
-            if !fast_masks.may_reach_async(p, dst_dom) {
+            if force_one && !fast_masks.may_reach_async(p, dst_dom) {
                 collect_clean_mask_qualifiers(nl, &[p], dst_dom, syncs, fast_masks, mask_qual_names)
             } else {
                 DomSet::empty()
@@ -1573,14 +1723,28 @@ fn conj_clean_mask_bit(
                     depth - 1,
                 );
             }
-            if !fast_masks.may_reach_async(p, dst_dom) {
+            if !force_one && !fast_masks.may_reach_async(p, dst_dom) {
                 collect_clean_mask_qualifiers(nl, &[p], dst_dom, syncs, fast_masks, mask_qual_names)
             } else {
                 DomSet::empty()
             }
         }
         _ => {
-            if !fast_masks.may_reach_async(p, dst_dom) {
+            let polarity_ok = if cell.kind.is_flop() {
+                let rst_val = cell
+                    .ff_info
+                    .as_ref()
+                    .and_then(|ff| ff.arst_values.get(bit_pos as usize).copied().flatten());
+                match rst_val {
+                    Some(v) => v == force_one,
+                    None => !force_one,
+                }
+            } else if matches!(cell.type_name.as_str(), "$le" | "$lt" | "$xnor" | "$_XNOR_") {
+                force_one
+            } else {
+                !force_one
+            };
+            if polarity_ok && !fast_masks.may_reach_async(p, dst_dom) {
                 collect_clean_mask_qualifiers(nl, &[p], dst_dom, syncs, fast_masks, mask_qual_names)
             } else {
                 DomSet::empty()
@@ -1693,8 +1857,9 @@ fn trace_foreign_sources(
                                 src_name: name,
                                 src_kind: "port",
                                 comb_hops,
-                                is_static: opts.profile != RunProfile::Benchmark
-                                    && bit_has_attr_ci(nl, bit, "cdc_static"),
+                                is_static: dm.quasi_static_port_bits.contains(&bit)
+                                    || (opts.profile != RunProfile::Benchmark
+                                        && bit_has_attr_ci(nl, bit, "cdc_static")),
                                 via_qualified_mux: via_qmux,
                                 mux_qualifiers: if via_qmux {
                                     cone_mux_quals.clone()
@@ -1715,13 +1880,14 @@ fn trace_foreign_sources(
                     if let Some((src_dom, _)) = single_flop_domain(setup, cell_id) {
                         if dm.relation(src_dom, dst_dom) == ClockRelation::Asynchronous {
                             let name = nl.bit_label(bit);
-                            let is_static = opts.profile != RunProfile::Benchmark
-                                && cell_or_q_has_attr_ci(
-                                    nl,
-                                    cell_id,
-                                    bit_pos as usize,
-                                    "cdc_static",
-                                );
+                            let is_static = is_quasi_static_bit(nl, setup, bit)
+                                || (opts.profile != RunProfile::Benchmark
+                                    && cell_or_q_has_attr_ci(
+                                        nl,
+                                        cell_id,
+                                        bit_pos as usize,
+                                        "cdc_static",
+                                    ));
                             let kind = if name.to_ascii_lowercase().contains("mem") {
                                 "ff_array"
                             } else {
@@ -1903,7 +2069,14 @@ fn trace_foreign_sources(
                     continue;
                 }
 
-                let next_hops = if cell.kind == CellKind::Buf {
+                let const_mux_sel = if cell.kind == CellKind::Mux {
+                    cell.input_bits("S")
+                        .and_then(|v| v.first())
+                        .and_then(|&s| crate::setup::reset_tree::eval_const_bit(nl, s))
+                } else {
+                    None
+                };
+                let next_hops = if cell.kind == CellKind::Buf || const_mux_sel.is_some() {
                     comb_hops
                 } else {
                     comb_hops + 1
@@ -1987,6 +2160,70 @@ fn trace_foreign_sources(
                             }
                         }
                     }
+                } else if cell.type_name == "$logic_or" {
+                    // `(|A) || (|B)`: if any bit of `A` is forced to 1 by a clean qualifier,
+                    // the output is forced to 1 regardless of `B` (and symmetrically for `B`).
+                    if let (Some(a_bits), Some(b_bits)) =
+                        (cell.input_bits("A"), cell.input_bits("B"))
+                    {
+                        for &ab in a_bits {
+                            let m = conj_clean_mask_bit(
+                                nl,
+                                ab,
+                                dst_dom,
+                                syncs,
+                                fast_masks,
+                                &mut mask_qual_names,
+                                true,
+                                16,
+                            );
+                            mask_for_b = mask_for_b.union_with(&m);
+                        }
+                        for &bb in b_bits {
+                            let m = conj_clean_mask_bit(
+                                nl,
+                                bb,
+                                dst_dom,
+                                syncs,
+                                fast_masks,
+                                &mut mask_qual_names,
+                                true,
+                                16,
+                            );
+                            mask_for_a = mask_for_a.union_with(&m);
+                        }
+                    }
+                } else if cell.kind == CellKind::Or {
+                    if let (Some(a_bits), Some(b_bits)) =
+                        (cell.input_bits("A"), cell.input_bits("B"))
+                    {
+                        if a_bits.len() == out_width && b_bits.len() == out_width {
+                            if let (Some(&ab), Some(&bb)) =
+                                (a_bits.get(bit_pos as usize), b_bits.get(bit_pos as usize))
+                            {
+                                mask_for_b = conj_clean_mask_bit(
+                                    nl,
+                                    ab,
+                                    dst_dom,
+                                    syncs,
+                                    fast_masks,
+                                    &mut mask_qual_names,
+                                    true,
+                                    16,
+                                );
+                                mask_for_a = conj_clean_mask_bit(
+                                    nl,
+                                    bb,
+                                    dst_dom,
+                                    syncs,
+                                    fast_masks,
+                                    &mut mask_qual_names,
+                                    cell.type_name != "$_ORNOT_",
+                                    16,
+                                );
+                            }
+                        }
+                    }
                 } else if cell.kind == CellKind::Mux {
                     if let (Some(s_bits), Some(b_bits)) =
                         (cell.input_bits("S"), cell.input_bits("B"))
@@ -2043,7 +2280,9 @@ fn trace_foreign_sources(
                     }
                 } else if cell.type_name == "$reduce_and" {
                     // N-input conjunction (`A[0] & A[1] & ...`): each bit `i` is masked by
-                    // the union of clean zero-forcing qualifiers on all sibling bits `j != i`.
+                    // the union of clean zero-forcing qualifiers on all sibling bits `j != i`,
+                    // plus CNF shared-clean-disjunct factoring `(S | Q) & (S | X) == S | (Q & X)`
+                    // produced by Yosys `opt_dff::make_patterns_logic` for nested `if` blocks.
                     if let Some(a_bits) = cell.input_bits("A") {
                         let own: Vec<DomSet> = a_bits
                             .iter()
@@ -2069,13 +2308,127 @@ fn trace_foreign_sources(
                         for i in (0..n.saturating_sub(1)).rev() {
                             suff[i] = suff[i + 1].union_with(&own[i + 1]);
                         }
+                        let mut sib: Vec<DomSet> =
+                            (0..n).map(|i| pref[i].union_with(&suff[i])).collect();
+
+                        // Extract disjunctive clause literals `(bit, active_val)` for `$ne(var, C)` / `$or` / `$logic_or`.
+                        let disj_lits: Vec<Option<Vec<(BitId, bool)>>> = a_bits
+                            .iter()
+                            .map(|&ab| {
+                                let p = peel_buf_only(nl, ab);
+                                let BitDriver::CellOut { cell_id: cc, .. } = nl.driver_of(p)?
+                                else {
+                                    return None;
+                                };
+                                let c = nl.cell(cc);
+                                if matches!(c.type_name.as_str(), "$ne" | "$nex") {
+                                    let (_, vbits, cones) = const_cmp_operands(nl, c)?;
+                                    Some(
+                                        vbits
+                                            .iter()
+                                            .zip(cones.iter())
+                                            .map(|(&vb, &c1)| (peel_buf_only(nl, vb), !c1))
+                                            .collect(),
+                                    )
+                                } else if c.type_name == "$logic_or" || c.kind == CellKind::Or {
+                                    let (Some(la), Some(lb)) = (c.input_bits("A"), c.input_bits("B"))
+                                    else {
+                                        return None;
+                                    };
+                                    if la.len() == 1 && lb.len() == 1 {
+                                        Some(vec![
+                                            (peel_buf_only(nl, la[0]), true),
+                                            (peel_buf_only(nl, lb[0]), true),
+                                        ])
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+
+                        for i in 0..n {
+                            let Some(ref li) = disj_lits[i] else {
+                                continue;
+                            };
+                            for (j, lj_opt) in disj_lits.iter().enumerate() {
+                                if i == j {
+                                    continue;
+                                }
+                                let Some(ref lj) = lj_opt else {
+                                    continue;
+                                };
+                                let shared_clean = li
+                                    .iter()
+                                    .filter(|lit| lj.contains(lit))
+                                    .collect::<Vec<_>>();
+                                if shared_clean.is_empty()
+                                    || !shared_clean
+                                        .iter()
+                                        .all(|&&(sb, _)| !fast_masks.may_reach_async(sb, dst_dom))
+                                {
+                                    continue;
+                                }
+                                let rem_j: Vec<(BitId, bool)> = lj
+                                    .iter()
+                                    .filter(|lit| !li.contains(lit))
+                                    .map(|&(rb, active_val)| (rb, !active_val))
+                                    .collect();
+                                if !rem_j.is_empty() {
+                                    let m = eval_nary_conj_mask(
+                                        nl,
+                                        &rem_j,
+                                        false,
+                                        dst_dom,
+                                        syncs,
+                                        fast_masks,
+                                        &mut mask_qual_names,
+                                        16,
+                                    );
+                                    sib[i] = sib[i].union_with(&m);
+                                }
+                            }
+                        }
+
+                        per_bit_pin_masks = Some(("A", sib));
+                    }
+                } else if cell.type_name == "$reduce_or" {
+                    // N-input disjunction (`|A`): any sibling bit `j != i` forced to 1
+                    // forces the entire reduction to 1 and strictly masks bit `i`.
+                    if let Some(a_bits) = cell.input_bits("A") {
+                        let own: Vec<DomSet> = a_bits
+                            .iter()
+                            .map(|&ab| {
+                                conj_clean_mask_bit(
+                                    nl,
+                                    ab,
+                                    dst_dom,
+                                    syncs,
+                                    fast_masks,
+                                    &mut mask_qual_names,
+                                    true,
+                                    16,
+                                )
+                            })
+                            .collect();
+                        let n = own.len();
+                        let mut pref = vec![DomSet::empty(); n];
+                        let mut suff = vec![DomSet::empty(); n];
+                        for i in 1..n {
+                            pref[i] = pref[i - 1].union_with(&own[i - 1]);
+                        }
+                        for i in (0..n.saturating_sub(1)).rev() {
+                            suff[i] = suff[i + 1].union_with(&own[i + 1]);
+                        }
                         let sib: Vec<DomSet> =
                             (0..n).map(|i| pref[i].union_with(&suff[i])).collect();
                         per_bit_pin_masks = Some(("A", sib));
                     }
-                } else if matches!(cell.type_name.as_str(), "$eq" | "$eqx") {
-                    // `var == C` is conjunctive: any sibling bit `j != i` forced to `!C[j]`
-                    // forces the entire equality to 0 and strictly masks bit `i`.
+                } else if matches!(cell.type_name.as_str(), "$eq" | "$eqx" | "$ne" | "$nex") {
+                    // `var == C` (conjunctive) / `var != C` (disjunctive): any sibling bit `j != i`
+                    // forced to `!C[j]` forces the comparator to constant `0` / `1`, masking bit `i`.
                     if let Some((var_pin, var_bits, const_ones)) = const_cmp_operands(nl, cell) {
                         let own: Vec<DomSet> = var_bits
                             .iter()
@@ -2109,6 +2462,12 @@ fn trace_foreign_sources(
                 }
 
                 for (pin_name, in_bits) in &cell.inputs {
+                    if let Some(sv) = const_mux_sel {
+                        let keep_pin = if sv { "B" } else { "A" };
+                        if pin_name.as_str() != keep_pin {
+                            continue;
+                        }
+                    }
                     let child_mask = match pin_name.as_str() {
                         "A" => path_mask.union_with(&mask_for_a),
                         "B" => path_mask.union_with(&mask_for_b),
@@ -2650,8 +3009,11 @@ fn check_output_reconvergence(
         if port.direction == crate::ir::netlist::PortDir::Input {
             continue;
         }
-        let mut union: BTreeMap<DomainId, BTreeSet<u32>> = BTreeMap::new();
-        let mut per_bit_hit: BTreeSet<DomainId> = BTreeSet::new();
+        // Group output-port reconvergence per `(src_domain, dst_domain)` so a packed multi-node
+        // output vector (e.g. `rx_valid[3:0]` spanning `NODE_CLK0..3`) never merges unrelated
+        // destination clock domains into one bogus reconvergence point.
+        let mut union: BTreeMap<(DomainId, DomainId), BTreeSet<u32>> = BTreeMap::new();
+        let mut per_bit_hit: BTreeSet<(DomainId, DomainId)> = BTreeSet::new();
         for (pos, &bit) in port.bits.iter().enumerate() {
             if bit.is_const() {
                 continue;
@@ -2659,16 +3021,24 @@ fn check_output_reconvergence(
             let mut m: BTreeMap<DomainId, BTreeSet<u32>> = BTreeMap::new();
             syncs.comb_group_ids_for(bit, &mut m);
             for (sd, gids) in m {
-                if gids.len() >= 2 {
-                    let sink = port.display_bit(pos);
-                    push(out, sd, &gids, sink);
-                    per_bit_hit.insert(sd);
+                let mut by_dst: BTreeMap<DomainId, BTreeSet<u32>> = BTreeMap::new();
+                for g in gids {
+                    if let Some(dd) = syncs.group_dst_dom.get(g as usize).copied().flatten() {
+                        by_dst.entry(dd).or_default().insert(g);
+                    }
                 }
-                union.entry(sd).or_default().extend(gids);
+                for (dd, dgids) in by_dst {
+                    if dgids.len() >= 2 {
+                        let sink = port.display_bit(pos);
+                        push(out, sd, &dgids, sink);
+                        per_bit_hit.insert((sd, dd));
+                    }
+                    union.entry((sd, dd)).or_default().extend(dgids);
+                }
             }
         }
-        for (sd, gids) in union {
-            if per_bit_hit.contains(&sd) || gids.len() < 2 {
+        for ((sd, dd), gids) in union {
+            if per_bit_hit.contains(&(sd, dd)) || gids.len() < 2 {
                 continue;
             }
             let mut cell_owner: HashMap<u32, u32> = HashMap::new();

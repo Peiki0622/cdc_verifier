@@ -30,12 +30,16 @@ pub struct ResetSyncChain {
     pub raw_reset_source: String,
     /// Root bit of the shared asynchronous reset of all stages (after buf/not peeling).
     pub raw_reset_bit: BitId,
+    /// Effective assertion polarity of `raw_reset_bit` (`true` = active-high, `false` = active-low).
+    pub raw_assert_high: bool,
     pub stages: Vec<CellId>,
     /// Stage flop bits, head first.
     pub stage_bits: Vec<(CellId, u32)>,
     /// Asynchronous control pin (`ARST`/`ALOAD`/`CLR`/`SET`) implementing the chain on each `stage_bits` entry.
     pub stage_pins: Vec<&'static str>,
     pub output_bit: BitId,
+    /// Value driven on `output_bit` while the reset synchronizer is asynchronously asserted.
+    pub output_assert_val: bool,
     /// True when the head stage's constant `D` equals its reset assertion value (chain never deasserts).
     pub deassert_stuck: bool,
 }
@@ -117,7 +121,14 @@ pub fn analyze_reset_tree(
         {
             let non_const_aload_data =
                 ff.is_aload && ff.aload_data_bits.iter().any(|b| !b.is_const());
-            let traced = trace_reset_source(nl, domain_map, clock_tree, arst_bit, 16);
+            let traced = trace_reset_source(
+                nl,
+                domain_map,
+                clock_tree,
+                &reset_sync_chains,
+                arst_bit,
+                16,
+            );
             let active_low = (!ff.async_rst_active_high) ^ traced.inverted;
 
             flop_resets.insert(
@@ -131,7 +142,8 @@ pub fn analyze_reset_tree(
                 },
             );
         } else if let Some((sr_bit, sr_active_high)) = chosen_sr {
-            let traced = trace_reset_source(nl, domain_map, clock_tree, sr_bit, 16);
+            let traced =
+                trace_reset_source(nl, domain_map, clock_tree, &reset_sync_chains, sr_bit, 16);
             let active_low = (!sr_active_high) ^ traced.inverted;
             flop_resets.insert(
                 cell_id,
@@ -147,7 +159,14 @@ pub fn analyze_reset_tree(
             .sync_rst_bit
             .filter(|&b| active_ctrl(b, ff.sync_rst_active_high))
         {
-            let traced = trace_reset_source(nl, domain_map, clock_tree, srst_bit, 16);
+            let traced = trace_reset_source(
+                nl,
+                domain_map,
+                clock_tree,
+                &reset_sync_chains,
+                srst_bit,
+                16,
+            );
             flop_resets.insert(
                 cell_id,
                 ResetKind::Sync {
@@ -177,6 +196,7 @@ fn trace_reset_source(
     nl: &Netlist,
     domain_map: &DomainMap,
     clock_tree: &ClockTreeAnalysis,
+    chains: &[ResetSyncChain],
     start_bit: BitId,
     max_depth: usize,
 ) -> ResetTrace {
@@ -306,6 +326,14 @@ fn trace_reset_source(
                         };
                     }
                     _ => {
+                        if let Some((chain_q, bypass_inv)) =
+                            match_reset_sync_bypass(nl, chains, bit, DEFAULT_BUF_NOT_HOPS)
+                        {
+                            inv ^= bypass_inv;
+                            bit = chain_q;
+                            depth += 1;
+                            continue;
+                        }
                         return ResetTrace {
                             source_name: format!("comb:{}", cell.name),
                             is_sync_release: false,
@@ -324,6 +352,156 @@ fn trace_reset_source(
         comb_driven: true,
         inverted: inv,
     }
+}
+
+/// Recognize a provably glitch-free async-assert / sync-deassert reset synchronizer bypass gate
+/// (e.g. `assign rst_sync_n = rst_n & rst_sync_q;` or active-high `assign rst_sync = rst | rst_sync_q;`)
+/// where:
+/// - one input is a raw reset **port** matching `chain.raw_reset_bit` of a non-stuck `ResetSyncChain`,
+/// - the other input is stage >= 2 of that exact `ResetSyncChain`, and
+/// - the gate implements assertion-OR (`out_assert = raw_assert || sync_q_assert`), so assertion is
+///   monotonic and deassertion is masked by `sync_q` until local-clock synchronous release.
+///
+/// Returns `Some((chain_q_bit, net_inv_relative_to_chain_q))` when matched.
+pub(crate) fn match_reset_sync_bypass(
+    nl: &Netlist,
+    chains: &[ResetSyncChain],
+    bit: BitId,
+    max_hops: usize,
+) -> Option<(BitId, bool)> {
+    let BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    } = nl.driver_of(bit)?
+    else {
+        return None;
+    };
+    let cell = nl.cell(cell_id);
+    let out_w = cell.output_bits("Y").map(|y| y.len()).unwrap_or(1);
+    let (a_bit, b_bit, is_and_form, inv_b, inv_out) = match cell.type_name.as_str() {
+        "$and" | "$_AND_" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == out_w)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == out_w)?;
+            (
+                *a.get(bit_pos as usize)?,
+                *b.get(bit_pos as usize)?,
+                true,
+                false,
+                false,
+            )
+        }
+        "$logic_and" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == 1)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == 1)?;
+            (a[0], b[0], true, false, false)
+        }
+        "$_ANDNOT_" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == out_w)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == out_w)?;
+            (
+                *a.get(bit_pos as usize)?,
+                *b.get(bit_pos as usize)?,
+                true,
+                true,
+                false,
+            )
+        }
+        "$_NAND_" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == out_w)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == out_w)?;
+            (
+                *a.get(bit_pos as usize)?,
+                *b.get(bit_pos as usize)?,
+                true,
+                false,
+                true,
+            )
+        }
+        "$or" | "$_OR_" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == out_w)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == out_w)?;
+            (
+                *a.get(bit_pos as usize)?,
+                *b.get(bit_pos as usize)?,
+                false,
+                false,
+                false,
+            )
+        }
+        "$logic_or" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == 1)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == 1)?;
+            (a[0], b[0], false, false, false)
+        }
+        "$_ORNOT_" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == out_w)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == out_w)?;
+            (
+                *a.get(bit_pos as usize)?,
+                *b.get(bit_pos as usize)?,
+                false,
+                true,
+                false,
+            )
+        }
+        "$_NOR_" => {
+            let a = cell.input_bits("A").filter(|v| v.len() == out_w)?;
+            let b = cell.input_bits("B").filter(|v| v.len() == out_w)?;
+            (
+                *a.get(bit_pos as usize)?,
+                *b.get(bit_pos as usize)?,
+                false,
+                false,
+                true,
+            )
+        }
+        _ => return None,
+    };
+
+    let (ra, ia, inc_a) = trace_buf_not(nl, a_bit, max_hops);
+    let (rb, mut ib, inc_b) = trace_buf_not(nl, b_bit, max_hops);
+    ib ^= inv_b;
+    if inc_a || inc_b {
+        return None;
+    }
+
+    // In `A & B` (or `!(A & B)`), either input being `0` asserts the gate (`input_assert_val = false`).
+    // In `A | B` (or `!(A | B)`), either input being `1` asserts the gate (`input_assert_val = true`).
+    let input_assert_val = !is_and_form;
+
+    for ((raw_cand, raw_inv), (q_cand, q_inv)) in [((ra, ia), (rb, ib)), ((rb, ib), (ra, ia))] {
+        if !matches!(nl.driver_of(raw_cand), Some(BitDriver::Port { .. })) {
+            continue;
+        }
+        for chain in chains {
+            if chain.deassert_stuck || chain.raw_reset_bit != raw_cand {
+                continue;
+            }
+            if (chain.raw_assert_high ^ raw_inv) != input_assert_val {
+                continue;
+            }
+            // Match the synchronizer tail or any stage >= 2 (skip head stage 0).
+            let q_assert_opt = if q_cand == chain.output_bit {
+                Some(chain.output_assert_val)
+            } else {
+                chain.stage_bits.iter().skip(1).find_map(|&(scid, spos)| {
+                    let ff = nl.cell(scid).ff_info.as_ref()?;
+                    let qb = *ff.q_bits.get(spos as usize)?;
+                    if qb != q_cand {
+                        return None;
+                    }
+                    ff.arst_values.get(spos as usize).copied().flatten()
+                })
+            };
+            let Some(q_assert_val) = q_assert_opt else {
+                continue;
+            };
+            if (q_assert_val ^ q_inv) != input_assert_val {
+                continue;
+            }
+            return Some((q_cand, q_inv ^ inv_out));
+        }
+    }
+    None
 }
 
 /// Evaluate a constant bit through buffers/inverters (`Some(false)` for `0`, `Some(true)` for `1`).
@@ -554,10 +732,12 @@ fn trace_reset_sync_candidate(
                 return Some(ResetSyncChain {
                     raw_reset_source: raw_name,
                     raw_reset_bit: common_arst,
+                    raw_assert_high: common_assert_hi,
                     stages,
                     stage_bits,
                     stage_pins,
                     output_bit: out_bit,
+                    output_assert_val: tail_assert,
                     deassert_stuck,
                 });
             }

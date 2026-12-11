@@ -918,6 +918,7 @@ fn render_auto_tb(
         let PortRole::Data {
             ref bit_clocks,
             ref bit_const,
+            ref bit_quasi_static,
         } = p.role
         else {
             continue;
@@ -926,7 +927,9 @@ fn render_auto_tb(
             continue;
         }
         for b in 0..p.width.max(1) {
-            if bit_const.get(b).copied().flatten().is_some() {
+            if bit_const.get(b).copied().flatten().is_some()
+                || bit_quasi_static.get(b).copied().unwrap_or(false)
+            {
                 continue;
             }
             let cidx = match bit_clocks.get(b).and_then(|c| c.as_ref()) {

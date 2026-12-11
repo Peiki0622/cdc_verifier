@@ -56,6 +56,8 @@ pub enum PortRole {
         bit_clocks: Vec<Option<(String, usize, ClockEdge)>>,
         /// Per-bit static `set_case_analysis` constant, if constrained.
         bit_const: Vec<Option<bool>>,
+        /// Per-bit quasi-static flag from `CdcConfig::quasi_static_ports` (held constant after step 0).
+        bit_quasi_static: Vec<bool>,
     },
 }
 
@@ -514,6 +516,7 @@ pub fn build_harness_ports(nl: &Netlist, setup: &SetupResult) -> Vec<HarnessPort
                 role: PortRole::Data {
                     bit_clocks: Vec::new(),
                     bit_const: Vec::new(),
+                    bit_quasi_static: Vec::new(),
                 },
             });
             continue;
@@ -626,8 +629,10 @@ pub fn build_harness_ports(nl: &Netlist, setup: &SetupResult) -> Vec<HarnessPort
 
         let mut bit_clocks = Vec::with_capacity(w);
         let mut bit_const = Vec::with_capacity(w);
+        let mut bit_quasi_static = Vec::with_capacity(w);
         for &bit in &port.bits {
             bit_const.push(dm.case_analysis.get(&bit).copied());
+            bit_quasi_static.push(dm.quasi_static_port_bits.contains(&bit));
             let clk_ref = dm
                 .input_port_bit_domain
                 .get(&bit)
@@ -649,6 +654,7 @@ pub fn build_harness_ports(nl: &Netlist, setup: &SetupResult) -> Vec<HarnessPort
             role: PortRole::Data {
                 bit_clocks,
                 bit_const,
+                bit_quasi_static,
             },
         });
     }
@@ -1102,8 +1108,16 @@ pub fn harness_sv(spec: &HarnessSpec, decls: &str, seq_body: &str, props: &str) 
             PortRole::Data {
                 bit_clocks,
                 bit_const,
+                bit_quasi_static,
             } => {
-                let uniform_clk = if !bit_clocks.is_empty()
+                let all_qstatic = !bit_quasi_static.is_empty()
+                    && bit_quasi_static.len() == w
+                    && bit_quasi_static.iter().all(|&q| q)
+                    && bit_const.iter().all(Option::is_none);
+                let any_qstatic = bit_quasi_static.iter().any(|&q| q);
+                let uniform_clk = if !all_qstatic
+                    && !any_qstatic
+                    && !bit_clocks.is_empty()
                     && bit_const.iter().all(Option::is_none)
                     && bit_clocks.iter().all(|c| c == &bit_clocks[0])
                 {
@@ -1111,7 +1125,9 @@ pub fn harness_sv(spec: &HarnessSpec, decls: &str, seq_body: &str, props: &str) 
                 } else {
                     None
                 };
-                if let Some(opt_clk) = uniform_clk {
+                if all_qstatic {
+                    let _ = writeln!(s, "    if (step != 0) assume ({n} == {n}_q);");
+                } else if let Some(opt_clk) = uniform_clk {
                     let cond = match opt_clk.as_ref().and_then(|(cp, cb, edge)| {
                         clock_ports.get(cp.as_str()).map(|&ci| (ci, *cb, *edge))
                     }) {
@@ -1124,6 +1140,8 @@ pub fn harness_sv(spec: &HarnessSpec, decls: &str, seq_body: &str, props: &str) 
                         if let Some(Some(val)) = bit_const.get(b) {
                             let v = if *val { "1'b1" } else { "1'b0" };
                             let _ = writeln!(s, "    assume ({n}[{b}] == {v});");
+                        } else if bit_quasi_static.get(b).copied().unwrap_or(false) {
+                            let _ = writeln!(s, "    if (step != 0) assume ({n}[{b}] == {n}_q[{b}]);");
                         } else {
                             let cond = match bit_clocks.get(b).and_then(|c| c.as_ref()).and_then(
                                 |(cp, cb, edge)| {
@@ -1188,6 +1206,7 @@ fn prune_inactive_clocks(nl: &Netlist, ports: &mut [HarnessPort], active: &HashS
             PortRole::Data {
                 bit_clocks,
                 bit_const,
+                ..
             } => {
                 for (b, clk_opt) in bit_clocks.iter().enumerate() {
                     if bit_const.get(b).copied().flatten().is_none() {
@@ -2989,10 +3008,12 @@ pub fn cone_isomorphism_key_until(
                 PortRole::Data {
                     bit_clocks,
                     bit_const,
+                    bit_quasi_static,
                 } => {
                     let ctag = match bit_const.get(bpos).copied().flatten() {
                         Some(true) => "K1",
                         Some(false) => "K0",
+                        None if bit_quasi_static.get(bpos).copied().unwrap_or(false) => "QSTATIC",
                         None => "FREE",
                     };
                     let (cref, ech) = match bit_clocks.get(bpos).cloned().flatten() {
@@ -3294,6 +3315,7 @@ mod tests {
                     PortRole::Data {
                         bit_clocks: vec![Some(("clk_a".into(), 0, ClockEdge::Posedge))],
                         bit_const: vec![None],
+                        bit_quasi_static: vec![false],
                     },
                 ),
                 port(
@@ -3303,6 +3325,7 @@ mod tests {
                     PortRole::Data {
                         bit_clocks: vec![None; 4],
                         bit_const: vec![None; 4],
+                        bit_quasi_static: vec![false; 4],
                     },
                 ),
                 port(
@@ -3312,6 +3335,7 @@ mod tests {
                     PortRole::Data {
                         bit_clocks: vec![],
                         bit_const: vec![],
+                        bit_quasi_static: vec![],
                     },
                 ),
             ],
@@ -3840,6 +3864,7 @@ mod tests {
                     PortRole::Data {
                         bit_clocks: vec![Some(("clk".into(), 0, ClockEdge::Posedge))],
                         bit_const: vec![None],
+                        bit_quasi_static: vec![false],
                     },
                 ),
                 port(
@@ -3849,6 +3874,7 @@ mod tests {
                     PortRole::Data {
                         bit_clocks: vec![],
                         bit_const: vec![],
+                        bit_quasi_static: vec![],
                     },
                 ),
                 port(
@@ -3858,6 +3884,7 @@ mod tests {
                     PortRole::Data {
                         bit_clocks: vec![],
                         bit_const: vec![],
+                        bit_quasi_static: vec![],
                     },
                 ),
             ],

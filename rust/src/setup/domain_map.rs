@@ -50,6 +50,8 @@ pub struct DomainMap {
     /// Top-level input bits explicitly marked as clock or reset ports.
     pub clock_port_bits: BTreeSet<BitId>,
     pub reset_port_bits: BTreeSet<BitId>,
+    /// Top-level input bits declared quasi-static in the sealed `cdc.json` config.
+    pub quasi_static_port_bits: BTreeSet<BitId>,
     pub warnings: Vec<Finding>,
 }
 
@@ -72,6 +74,7 @@ impl DomainMap {
             output_port_bit_domain: HashMap::new(),
             clock_port_bits: BTreeSet::new(),
             reset_port_bits: BTreeSet::new(),
+            quasi_static_port_bits: BTreeSet::new(),
             warnings: Vec::new(),
         };
 
@@ -511,6 +514,31 @@ impl DomainMap {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Declared quasi-static input ports (stable during active operation per ENV contract).
+        for qport_name in &cfg.quasi_static_ports {
+            let Some(port) = nl.port_by_name(qport_name) else {
+                self.warnings.push(Finding::setup(
+                    cfg_sev,
+                    "SETUP-002",
+                    qport_name,
+                    format!(
+                        "declared quasi-static port `{qport_name}` not found in top module `{}`",
+                        nl.top_module
+                    ),
+                    None,
+                ));
+                continue;
+            };
+            if port.direction != PortDir::Input {
+                continue;
+            }
+            for &bit in &port.bits {
+                if !self.clock_port_bits.contains(&bit) && !self.reset_port_bits.contains(&bit) {
+                    self.quasi_static_port_bits.insert(bit);
                 }
             }
         }

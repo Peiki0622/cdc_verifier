@@ -3740,6 +3740,298 @@ fn qualified_output_mux_suppresses_cdc_011_across_domain_id_63_and_64() {
 }
 
 #[test]
+fn quasi_static_port_exempts_cdc_004_and_reconvergence_in_benchmark_mode() {
+    let sv = r#"
+module qstatic_cfg_test (
+    input  logic       cfg_clk,
+    input  logic       cfg_rst_n,
+    input  logic [7:0] cfg_thresh,
+    input  logic       data_clk,
+    input  logic       data_rst_n,
+    input  logic [7:0] data_in,
+    output logic       hit_out
+);
+    logic [7:0] thresh_s1, thresh_s2;
+    logic       hit_q;
+
+    always_ff @(posedge data_clk or negedge data_rst_n) begin
+        if (!data_rst_n) begin
+            thresh_s1 <= 8'd0;
+            thresh_s2 <= 8'd0;
+            hit_q     <= 1'b0;
+        end else begin
+            thresh_s1 <= cfg_thresh;
+            thresh_s2 <= thresh_s1;
+            hit_q     <= (data_in >= thresh_s2);
+        end
+    end
+    assign hit_out = hit_q;
+endmodule
+"#;
+    let cfg_json = r#"{
+        "schema_version": "0.1",
+        "top_module": "qstatic_cfg_test",
+        "mode": "multi_clock_cdc",
+        "clocks": [
+            {"port": "cfg_clk", "width": 1, "domain_prefix": "CFG_CLK", "edge": "posedge"},
+            {"port": "data_clk", "width": 1, "domain_prefix": "DATA_CLK", "edge": "posedge"}
+        ],
+        "resets": [
+            {"port": "cfg_rst_n", "width": 1, "domain_prefix": "CFG_CLK", "active_low": true, "sync_release": true},
+            {"port": "data_rst_n", "width": 1, "domain_prefix": "DATA_CLK", "active_low": true, "sync_release": true}
+        ],
+        "port_domain_rules": [
+            {"port_prefix": "cfg_thresh", "domain_prefix": "CFG_CLK", "lanes": 1},
+            {"port_prefix": "data_in", "domain_prefix": "DATA_CLK", "lanes": 1},
+            {"port_prefix": "hit_out", "domain_prefix": "DATA_CLK", "lanes": 1}
+        ],
+        "quasi_static_ports": ["cfg_thresh"]
+    }"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let sv_path = tmp.path().join("qstatic.sv");
+    fs::write(&sv_path, sv).unwrap();
+    let cfg: CdcConfig = serde_json::from_str(cfg_json).unwrap();
+    let out = run_lint(
+        &LintRequest {
+            top: Some("qstatic_cfg_test".into()),
+            rtl_files: vec![sv_path],
+            config: Some(cfg),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        out.plan.hard_violations.is_empty(),
+        "quasi-static port should not emit CDC-004/CDC-001: {:?}",
+        out.plan.hard_violations
+    );
+    assert!(
+        out.plan.reconvergences.is_empty(),
+        "quasi-static port should not emit reconvergences: {:?}",
+        out.plan.reconvergences
+    );
+}
+
+#[test]
+fn multi_branch_fsm_gray_pointer_passes_without_cdc_004() {
+    let sv = r#"
+module fsm_gray_ptr (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic [1:0] st_in,
+    output logic [2:0] gray_out
+);
+    logic [2:0] bin_q, gray_q;
+    logic [2:0] s1_q, s2_q;
+    function automatic [2:0] b2g(input [2:0] v);
+        b2g = v ^ (v >> 1);
+    endfunction
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            bin_q  <= 3'd0;
+            gray_q <= 3'd0;
+        end else begin
+            case (st_in)
+                2'd0: begin
+                    bin_q  <= bin_q + 3'd1;
+                    gray_q <= b2g(bin_q + 3'd1);
+                end
+                2'd1: begin
+                    bin_q  <= bin_q + 3'd1;
+                    gray_q <= b2g(bin_q + 3'd1);
+                end
+                2'd2: begin
+                    bin_q  <= bin_q;
+                    gray_q <= gray_q;
+                end
+                default: begin
+                    bin_q  <= 3'd0;
+                    gray_q <= 3'd0;
+                end
+            endcase
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            s1_q <= 3'd0;
+            s2_q <= 3'd0;
+        end else begin
+            s1_q <= gray_q;
+            s2_q <= s1_q;
+        end
+    end
+    assign gray_out = s2_q;
+endmodule
+"#;
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports st_in*]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports gray_out*]\n";
+    let (plan, _) = run_inline_structural("fsm_gray_ptr", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "multi-branch FSM Gray pointer must not emit CDC-004: {:?}",
+        plan.hard_violations
+    );
+    assert_eq!(plan.sync_buses.len(), 1);
+    assert!(plan.sync_buses[0].structural_gray_hint);
+}
+
+#[test]
+fn data_path_reset_release_flag_does_not_trigger_rdc_002_bypass() {
+    let sv = r#"
+module rst_release_flag (
+    input  logic clk,
+    input  logic rst_n,
+    input  logic d_in,
+    output logic q_out,
+    output logic rdy_out
+);
+    logic [1:0] alive_pipe;
+    logic       q_reg;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) alive_pipe <= 2'b00;
+        else        alive_pipe <= {alive_pipe[0], 1'b1};
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) q_reg <= 1'b0;
+        else        q_reg <= d_in;
+    end
+    assign q_out   = q_reg;
+    assign rdy_out = alive_pipe[1];
+endmodule
+"#;
+    let sdc = "create_clock -name clk -period 10.0 [get_ports clk]\n\
+               set_input_delay -clock clk 1.0 [get_ports d_in]\n\
+               set_output_delay -clock clk 1.0 [get_ports {q_out rdy_out}]\n";
+    let (plan, _) = run_inline_structural("rst_release_flag", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan.rdc_findings.iter().any(|f| f.code == "RDC-002"),
+        "data-path reset-release flag (not driving ARST) must not emit RDC-002: {:?}",
+        plan.rdc_findings
+    );
+}
+
+#[test]
+fn reset_gated_unreset_fifo_mem_does_not_emit_rdc_001() {
+    let sv = r#"
+module unreset_fifo_mem_ok (
+    input  logic       clk,
+    input  logic       rst_n,
+    input  logic       wr_en,
+    input  logic [7:0] d_in,
+    input  logic [1:0] rd_idx,
+    output logic [7:0] rd_data
+);
+    logic [7:0] src_q;
+    logic [1:0] wptr_q;
+    logic [7:0] mem [0:3];
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            src_q  <= 8'd0;
+            wptr_q <= 2'd0;
+        end else begin
+            src_q <= d_in;
+            if (wr_en) begin
+                mem[wptr_q] <= src_q;
+                wptr_q      <= wptr_q + 2'd1;
+            end
+        end
+    end
+    assign rd_data = mem[rd_idx];
+endmodule
+"#;
+    let sdc = "create_clock -name clk -period 10.0 [get_ports clk]\n\
+               set_input_delay -clock clk 1.0 [get_ports {wr_en d_in* rd_idx*}]\n\
+               set_output_delay -clock clk 1.0 [get_ports rd_data*]\n";
+    let (plan, _) = run_inline_structural("unreset_fifo_mem_ok", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan.rdc_findings.iter().any(|f| f.code == "RDC-001"),
+        "reset-gated unreset FIFO mem array must not emit RDC-001: {:?}",
+        plan.rdc_findings
+    );
+}
+
+#[test]
+fn nested_if_with_sync_clear_qualifies_async_fifo_payload_after_opt_dff() {
+    let sv = r#"
+module nested_fifo_stat_cnt (
+    input  logic       wclk,
+    input  logic       wrst_n,
+    input  logic       wpush,
+    input  logic       wovf,
+    input  logic       rclk,
+    input  logic       rrst_n,
+    input  logic       stat_clr,
+    output logic [7:0] ovf_cnt
+);
+    logic [1:0] wbin, wgray, rbin, rgray;
+    logic [1:0] wgray_s1, wgray_s2, rgray_s1, rgray_s2;
+    logic       mem [0:1];
+    wire        wfull  = (wgray == ~rgray_s2);
+    wire        rvalid = (rgray != wgray_s2);
+    wire        rdata  = mem[rbin[0]];
+
+    always_ff @(posedge wclk or negedge wrst_n) begin
+        if (!wrst_n) begin
+            wbin <= 2'd0; wgray <= 2'd0; rgray_s1 <= 2'd0; rgray_s2 <= 2'd0;
+        end else begin
+            rgray_s1 <= rgray;
+            rgray_s2 <= rgray_s1;
+            if (wpush && !wfull) begin
+                mem[wbin[0]] <= wovf;
+                wbin  <= wbin + 2'd1;
+                wgray <= (wbin + 2'd1) ^ ((wbin + 2'd1) >> 1);
+            end
+        end
+    end
+
+    always_ff @(posedge rclk or negedge rrst_n) begin
+        if (!rrst_n) begin
+            rbin <= 2'd0; rgray <= 2'd0; wgray_s1 <= 2'd0; wgray_s2 <= 2'd0;
+            ovf_cnt <= 8'd0;
+        end else begin
+            wgray_s1 <= wgray;
+            wgray_s2 <= wgray_s1;
+            if (rvalid) begin
+                rbin  <= rbin + 2'd1;
+                rgray <= (rbin + 2'd1) ^ ((rbin + 2'd1) >> 1);
+            end
+            if (stat_clr) begin
+                ovf_cnt <= 8'd0;
+            end else if (rvalid) begin
+                if (rdata && (ovf_cnt != 8'hff))
+                    ovf_cnt <= ovf_cnt + 8'd1;
+            end
+        end
+    end
+endmodule
+"#;
+    let sdc = "create_clock -name wclk -period 10.0 [get_ports wclk]\n\
+               create_clock -name rclk -period 13.0 [get_ports rclk]\n\
+               set_clock_groups -asynchronous -group {wclk} -group {rclk}\n\
+               set_input_delay -clock wclk 1.0 [get_ports {wpush wovf}]\n\
+               set_input_delay -clock rclk 1.0 [get_ports stat_clr]\n\
+               set_output_delay -clock rclk 1.0 [get_ports ovf_cnt*]\n";
+    let (plan, _) = run_inline_structural("nested_fifo_stat_cnt", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "nested-if async FIFO payload with sync clear must qualify as CDC-007, not CDC-001: {:?}",
+        plan.hard_violations
+    );
+    assert!(
+        !plan.payload_crossings.is_empty(),
+        "expected qualified async FIFO payload crossing"
+    );
+}
+
+#[test]
 fn packed_shift_register_synchronizer_with_combinational_input_emits_cdc_003() {
     let sv = r#"
 module packed_comb_before_sync (
@@ -4589,4 +4881,1131 @@ fn disabled_cdc_static_and_async_reg_attributes_do_not_exempt_or_reclassify_cros
             plan.hard_violations
         );
     }
+}
+
+#[test]
+fn johnson_self_toggle_and_delayed_shadow_gray_counters_pass_without_cdc_004() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 14.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {rst_n step_en}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {out_j* out_t* out_s*}]\n";
+    let sv = r#"
+module gray_variants_top (
+    input  logic       clk_a,
+    input  logic       clk_b,
+    input  logic       rst_n,
+    input  logic       step_en,
+    output logic [3:0] out_j,
+    output logic [2:0] out_t,
+    output logic [2:0] out_s
+);
+    // 1. 4-bit Johnson counter
+    logic [3:0] johnson_q, j_s1, j_s2;
+    // 2. 3-bit per-bit self-toggle Gray counter
+    logic [2:0] tog_q, t_s1, t_s2;
+    // 3. Delayed shadow copy of a standard Gray counter
+    logic [2:0] bin_q, gray_q, shadow_q, s_s1, s_s2;
+    wire  [2:0] bin_n = bin_q + 3'd1;
+
+    always_ff @(posedge clk_a or negedge rst_n) begin
+        if (!rst_n) begin
+            johnson_q <= 4'd0;
+            tog_q     <= 3'd0;
+            bin_q     <= 3'd0;
+            gray_q    <= 3'd0;
+            shadow_q  <= 3'd0;
+        end else begin
+            if (step_en) begin
+                johnson_q <= {johnson_q[2:0], ~johnson_q[3]};
+                tog_q[0]  <= ~tog_q[0];
+                if (tog_q[0])               tog_q[1] <= ~tog_q[1];
+                if (tog_q[1] && !tog_q[0])  tog_q[2] <= ~tog_q[2];
+                bin_q     <= bin_n;
+                gray_q    <= bin_n ^ (bin_n >> 1);
+            end
+            shadow_q <= gray_q;
+        end
+    end
+
+    always_ff @(posedge clk_b or negedge rst_n) begin
+        if (!rst_n) begin
+            j_s1 <= 4'd0; j_s2 <= 4'd0;
+            t_s1 <= 3'd0; t_s2 <= 3'd0;
+            s_s1 <= 3'd0; s_s2 <= 3'd0;
+        end else begin
+            j_s1 <= johnson_q; j_s2 <= j_s1;
+            t_s1 <= tog_q;     t_s2 <= t_s1;
+            s_s1 <= shadow_q;  s_s2 <= s_s1;
+        end
+    end
+
+    assign out_j = j_s2;
+    assign out_t = t_s2;
+    assign out_s = s_s2;
+endmodule
+"#;
+    let (plan, _) = run_inline_structural("gray_variants_top", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "Johnson, self-toggle, and delayed-shadow Gray buses must not emit CDC-004: {:?}",
+        plan.hard_violations
+    );
+    assert_eq!(plan.sync_buses.len(), 3, "{:?}", plan.sync_buses);
+    assert!(plan.sync_buses.iter().all(|b| b.structural_gray_hint));
+}
+
+#[test]
+fn native_sync_release_reset_port_does_not_emit_rdc_002_unsynced_group() {
+    let sv = r#"
+module native_sync_rst_ok (
+    input  logic clk,
+    input  logic rst_n,
+    input  logic d_in,
+    output logic q_out
+);
+    logic [1:0] internal_rst_sync;
+    logic       q_a, q_b;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) internal_rst_sync <= 2'b00;
+        else        internal_rst_sync <= {internal_rst_sync[0], 1'b1};
+    end
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) q_a <= 1'b0;
+        else        q_a <= d_in;
+    end
+    always_ff @(posedge clk or negedge internal_rst_sync[1]) begin
+        if (!internal_rst_sync[1]) q_b <= 1'b0;
+        else                       q_b <= q_a;
+    end
+    assign q_out = q_b;
+endmodule
+"#;
+    let cfg_json = r#"{
+        "schema_version": "0.1",
+        "top_module": "native_sync_rst_ok",
+        "mode": "multi_clock_cdc",
+        "clocks": [
+            {"port": "clk", "width": 1, "domain_prefix": "CLK", "edge": "posedge"}
+        ],
+        "resets": [
+            {"port": "rst_n", "width": 1, "domain_prefix": "CLK", "active_low": true, "sync_release": true}
+        ],
+        "port_domain_rules": [
+            {"port_prefix": "d_in", "domain_prefix": "CLK", "lanes": 1},
+            {"port_prefix": "q_out", "domain_prefix": "CLK", "lanes": 1}
+        ]
+    }"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let sv_path = tmp.path().join("native_sync_rst_ok.sv");
+    fs::write(&sv_path, sv).unwrap();
+    let cfg: CdcConfig = serde_json::from_str(cfg_json).unwrap();
+    let out = run_lint(
+        &LintRequest {
+            top: Some("native_sync_rst_ok".into()),
+            rtl_files: vec![sv_path],
+            config: Some(cfg),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        !out.plan.rdc_findings.iter().any(|f| f.code == "RDC-002"),
+        "native sync_release=true reset port in its expected domain must not emit RDC-002: {:?}",
+        out.plan.rdc_findings
+    );
+}
+
+#[test]
+fn enabled_same_domain_quasi_static_shadow_register_is_exempt() {
+    let sv = r#"
+module qstatic_shadow_test (
+    input  logic       cfg_clk,
+    input  logic       cfg_rst_n,
+    input  logic       cfg_latch_en,
+    input  logic [7:0] cfg_thresh,
+    input  logic       data_clk,
+    input  logic       data_rst_n,
+    input  logic [7:0] data_in,
+    output logic       hit_out
+);
+    logic [7:0] cfg_q, thresh_s1, thresh_s2;
+    logic       hit_q;
+
+    always_ff @(posedge cfg_clk or negedge cfg_rst_n) begin
+        if (!cfg_rst_n)        cfg_q <= 8'd0;
+        else if (cfg_latch_en) cfg_q <= cfg_thresh;
+    end
+    always_ff @(posedge data_clk or negedge data_rst_n) begin
+        if (!data_rst_n) begin
+            thresh_s1 <= 8'd0;
+            thresh_s2 <= 8'd0;
+            hit_q     <= 1'b0;
+        end else begin
+            thresh_s1 <= cfg_q;
+            thresh_s2 <= thresh_s1;
+            hit_q     <= (data_in >= thresh_s2);
+        end
+    end
+    assign hit_out = hit_q;
+endmodule
+"#;
+    let cfg_json = r#"{
+        "schema_version": "0.1",
+        "top_module": "qstatic_shadow_test",
+        "mode": "multi_clock_cdc",
+        "clocks": [
+            {"port": "cfg_clk", "width": 1, "domain_prefix": "CFG_CLK", "edge": "posedge"},
+            {"port": "data_clk", "width": 1, "domain_prefix": "DATA_CLK", "edge": "posedge"}
+        ],
+        "resets": [
+            {"port": "cfg_rst_n", "width": 1, "domain_prefix": "CFG_CLK", "active_low": true, "sync_release": true},
+            {"port": "data_rst_n", "width": 1, "domain_prefix": "DATA_CLK", "active_low": true, "sync_release": true}
+        ],
+        "port_domain_rules": [
+            {"port_prefix": "cfg_", "domain_prefix": "CFG_CLK", "lanes": 1},
+            {"port_prefix": "data_in", "domain_prefix": "DATA_CLK", "lanes": 1},
+            {"port_prefix": "hit_out", "domain_prefix": "DATA_CLK", "lanes": 1}
+        ],
+        "quasi_static_ports": ["cfg_thresh"]
+    }"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let sv_path = tmp.path().join("qstatic_shadow_test.sv");
+    fs::write(&sv_path, sv).unwrap();
+    let cfg: CdcConfig = serde_json::from_str(cfg_json).unwrap();
+    let out = run_lint(
+        &LintRequest {
+            top: Some("qstatic_shadow_test".into()),
+            rtl_files: vec![sv_path],
+            config: Some(cfg),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        out.plan.hard_violations.is_empty(),
+        "enabled same-domain shadow of quasi-static port must not emit CDC-004/CDC-001: {:?}",
+        out.plan.hard_violations
+    );
+}
+
+#[test]
+fn qualified_sdff_and_sdffe_capture_classify_as_payload_not_cdc_001() {
+    let sv = r#"
+module qualified_sdff_mcp (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       req_in,
+    input  logic [7:0] data_in,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       sel_b,
+    output logic [7:0] out_sdff,
+    output logic [7:0] out_sdffe
+);
+    logic       req_tog;
+    logic [7:0] hold_data;
+    logic       s1, s2, s3;
+    wire        take_pulse = s2 ^ s3;
+
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            req_tog   <= 1'b0;
+            hold_data <= 8'd0;
+        end else if (req_in) begin
+            req_tog   <= ~req_tog;
+            hold_data <= data_in;
+        end
+    end
+
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            s1        <= 1'b0;
+            s2        <= 1'b0;
+            s3        <= 1'b0;
+            out_sdff  <= 8'd0;
+            out_sdffe <= 8'd0;
+        end else begin
+            s1 <= req_tog;
+            s2 <= s1;
+            s3 <= s2;
+            // Synthesizes to $sdff: SRST = !take_pulse
+            out_sdff <= take_pulse ? hold_data : 8'd0;
+            // Synthesizes to $sdffe (SRST_OVER_CE=0): EN = take_pulse, SRST = !sel_b
+            if (take_pulse)
+                out_sdffe <= sel_b ? hold_data : 8'd0;
+        end
+    end
+endmodule
+"#;
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 14.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {req_in data_in*}]\n\
+               set_input_delay -clock clk_b 1.0 [get_ports sel_b]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {out_sdff* out_sdffe*}]\n";
+    let (plan, _) = run_inline_structural("qualified_sdff_mcp", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        plan.hard_violations.is_empty(),
+        "qualified $sdff/$sdffe MCP capture must not emit CDC-001/CDC-002: {:?}",
+        plan.hard_violations
+    );
+    assert!(
+        plan.payload_crossings.len() >= 2,
+        "expected both out_sdff and out_sdffe to classify as payload crossings: {:?}",
+        plan.payload_crossings
+    );
+}
+
+#[test]
+fn disjunctive_or_and_ne_clean_masks_qualify_control_payload_and_catch_unmasked() {
+    let sdc = "create_clock -name wclk -period 10.0 [get_ports wclk]\n\
+               create_clock -name rclk -period 13.0 [get_ports rclk]\n\
+               set_clock_groups -asynchronous -group {wclk} -group {rclk}\n\
+               set_input_delay -clock wclk 1.0 [get_ports {wpush wprio*}]\n\
+               set_input_delay -clock rclk 1.0 [get_ports {local_req local_prio*}]\n\
+               set_output_delay -clock rclk 1.0 [get_ports win_out]\n";
+    for (label, guard_expr, want_cdc001) in [
+        ("masked_by_not_rvalid", "!rvalid || (local_prio >= rdata)", false),
+        ("unmasked_by_local_only", "!local_req || (local_prio >= rdata)", true),
+    ] {
+        let sv = format!(
+            r#"
+module disj_mask_arb (
+    input  logic       wclk,
+    input  logic       wrst_n,
+    input  logic       wpush,
+    input  logic [3:0] wprio,
+    input  logic       rclk,
+    input  logic       rrst_n,
+    input  logic       local_req,
+    input  logic [3:0] local_prio,
+    output logic       win_out
+);
+    logic [1:0] wbin, wgray, rbin, rgray;
+    logic [1:0] wgray_s1, wgray_s2, rgray_s1, rgray_s2;
+    logic [3:0] mem [0:1];
+    wire        wfull  = (wgray == ~rgray_s2);
+    wire        rvalid = (rgray != wgray_s2);
+    wire  [3:0] rdata  = mem[rbin[0]];
+
+    always_ff @(posedge wclk or negedge wrst_n) begin
+        if (!wrst_n) begin
+            wbin <= 2'd0; wgray <= 2'd0; rgray_s1 <= 2'd0; rgray_s2 <= 2'd0;
+        end else begin
+            rgray_s1 <= rgray;
+            rgray_s2 <= rgray_s1;
+            if (wpush && !wfull) begin
+                mem[wbin[0]] <= wprio;
+                wbin  <= wbin + 2'd1;
+                wgray <= (wbin + 2'd1) ^ ((wbin + 2'd1) >> 1);
+            end
+        end
+    end
+
+    wire local_wins = local_req && ({guard_expr});
+    always_ff @(posedge rclk or negedge rrst_n) begin
+        if (!rrst_n) begin
+            rbin <= 2'd0; rgray <= 2'd0; wgray_s1 <= 2'd0; wgray_s2 <= 2'd0;
+            win_out <= 1'b0;
+        end else begin
+            wgray_s1 <= wgray;
+            wgray_s2 <= wgray_s1;
+            if (rvalid) begin
+                rbin  <= rbin + 2'd1;
+                rgray <= (rbin + 2'd1) ^ ((rbin + 2'd1) >> 1);
+            end
+            if (local_wins) win_out <= 1'b1;
+            else            win_out <= 1'b0;
+        end
+    end
+endmodule
+"#
+        );
+        let (plan, _) = run_inline_structural("disj_mask_arb", &sv, sdc, RunProfile::Benchmark);
+        assert_eq!(
+            plan.hard_violations.iter().any(|f| f.code == "CDC-001"),
+            want_cdc001,
+            "{label}: expected CDC-001={want_cdc001}, got {:?}",
+            plan.hard_violations
+        );
+    }
+}
+
+#[test]
+fn packed_2d_gray_array_splits_into_gray_sync_buses() {
+    let sv = r#"
+module packed_2d_gray_test (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic [3:0] inc_a,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    output logic [3:0] evt_b
+);
+    logic [3:0][3:0] bin_a, gray_a;
+    logic [3:0][3:0] gray_s1, gray_s2, seen_b;
+
+    genvar k;
+    generate
+        for (k = 0; k < 4; k = k + 1) begin : g_lane
+            wire [3:0] bin_next = bin_a[k] + 4'd1;
+            wire [3:0] gray_next = (bin_next >> 1) ^ bin_next;
+            always_ff @(posedge clk_a or negedge rst_a_n) begin
+                if (!rst_a_n) begin
+                    bin_a[k]  <= 4'd0;
+                    gray_a[k] <= 4'd0;
+                end else if (inc_a[k]) begin
+                    bin_a[k]  <= bin_next;
+                    gray_a[k] <= gray_next;
+                end
+            end
+            always_ff @(posedge clk_b or negedge rst_b_n) begin
+                if (!rst_b_n) begin
+                    gray_s1[k] <= 4'd0;
+                    gray_s2[k] <= 4'd0;
+                    seen_b[k]  <= 4'd0;
+                    evt_b[k]   <= 1'b0;
+                end else begin
+                    gray_s1[k] <= gray_a[k];
+                    gray_s2[k] <= gray_s1[k];
+                    seen_b[k]  <= gray_s2[k];
+                    evt_b[k]   <= (gray_s2[k] != seen_b[k]);
+                end
+            end
+        end
+    endgenerate
+endmodule
+"#;
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports inc_a*]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports evt_b*]\n";
+    let (plan, _) = run_inline_structural("packed_2d_gray_test", sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "2D packed independent Gray array must not emit CDC-004: {:?}",
+        plan.hard_violations
+    );
+    let gray_buses: Vec<_> = plan
+        .sync_buses
+        .iter()
+        .filter(|b| b.structural_gray_hint && b.width == 4)
+        .collect();
+    assert_eq!(
+        gray_buses.len(),
+        4,
+        "expected 4 independent 4-bit Gray SyncBuses, got {:?}",
+        plan.sync_buses
+    );
+}
+
+#[test]
+fn packed_independent_1bit_flags_skip_cdc_004_while_correlated_vector_catches_it() {
+    let sv_indep = r#"
+module packed_indep_flags (
+    input  logic clk_a,
+    input  logic rst_a_n,
+    input  logic trig0,
+    input  logic trig1,
+    input  logic clk_b,
+    input  logic rst_b_n,
+    output logic [1:0] flags_b
+);
+    logic c0, c1;
+    logic [1:0] flags_a, flags_s1, flags_s2;
+
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            c0 <= 1'b0;
+            c1 <= 1'b0;
+            flags_a <= 2'b00;
+        end else begin
+            c0 <= trig0;
+            c1 <= trig1;
+            flags_a[0] <= c0;
+            flags_a[1] <= c1;
+        end
+    end
+
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            flags_s1 <= 2'b00;
+            flags_s2 <= 2'b00;
+        end else begin
+            flags_s1 <= flags_a;
+            flags_s2 <= flags_s1;
+        end
+    end
+    assign flags_b = flags_s2;
+endmodule
+"#;
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {trig0 trig1}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports flags_b*]\n";
+    let (plan_indep, _) =
+        run_inline_structural("packed_indep_flags", sv_indep, sdc, RunProfile::Benchmark);
+    assert!(
+        !plan_indep.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "independent 1-bit flags packed in vector must not emit CDC-004: {:?}",
+        plan_indep.hard_violations
+    );
+
+    // Correlated 2-bit binary counter in the exact same vector shape MUST still emit CDC-004.
+    let sv_corr = r#"
+module packed_corr_cnt (
+    input  logic clk_a,
+    input  logic rst_a_n,
+    input  logic trig0,
+    input  logic trig1,
+    input  logic clk_b,
+    input  logic rst_b_n,
+    output logic [1:0] flags_b
+);
+    logic [1:0] flags_a, flags_s1, flags_s2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) flags_a <= 2'b00;
+        else if (trig0 | trig1) flags_a <= flags_a + 2'd1;
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            flags_s1 <= 2'b00;
+            flags_s2 <= 2'b00;
+        end else begin
+            flags_s1 <= flags_a;
+            flags_s2 <= flags_s1;
+        end
+    end
+    assign flags_b = flags_s2;
+endmodule
+"#;
+    let (plan_corr, _) =
+        run_inline_structural("packed_corr_cnt", sv_corr, sdc, RunProfile::Benchmark);
+    assert!(
+        plan_corr.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "correlated 2-bit counter must still emit CDC-004: {:?}",
+        plan_corr.hard_violations
+    );
+}
+
+#[test]
+fn one_bit_event_fifo_enabling_counter_resolves_storage_capacity() {
+    let sv = r#"
+module event_fifo_1b (
+    input  logic clk_w,
+    input  logic rst_w_n,
+    input  logic push,
+    input  logic ev_flag,
+    input  logic clk_r,
+    input  logic rst_r_n,
+    output logic [7:0] flag_cnt
+);
+    logic       mem [0:3];
+    logic [2:0] wbin, wgray, rbin, rgray;
+    logic [2:0] wgray_s1, wgray_s2, rgray_s1, rgray_s2;
+    wire        wfull  = (wgray == {~rgray_s2[2:1], rgray_s2[0]});
+    wire        rempty = (rgray == wgray_s2);
+    wire        rd_flag = mem[rbin[1:0]];
+
+    always_ff @(posedge clk_w) begin
+        if (push && !wfull) mem[wbin[1:0]] <= ev_flag;
+    end
+    always_ff @(posedge clk_w or negedge rst_w_n) begin
+        if (!rst_w_n) begin
+            wbin <= 3'd0; wgray <= 3'd0; rgray_s1 <= 3'd0; rgray_s2 <= 3'd0;
+        end else begin
+            rgray_s1 <= rgray;
+            rgray_s2 <= rgray_s1;
+            if (push && !wfull) begin
+                wbin  <= wbin + 3'd1;
+                wgray <= (wbin + 3'd1) ^ ((wbin + 3'd1) >> 1);
+            end
+        end
+    end
+    always_ff @(posedge clk_r or negedge rst_r_n) begin
+        if (!rst_r_n) begin
+            rbin <= 3'd0; rgray <= 3'd0; wgray_s1 <= 3'd0; wgray_s2 <= 3'd0;
+            flag_cnt <= 8'd0;
+        end else begin
+            wgray_s1 <= wgray;
+            wgray_s2 <= wgray_s1;
+            if (!rempty) begin
+                rbin  <= rbin + 3'd1;
+                rgray <= (rbin + 3'd1) ^ ((rbin + 3'd1) >> 1);
+                if (rd_flag) flag_cnt <= flag_cnt + 8'd1;
+            end
+        end
+    end
+endmodule
+"#;
+    let sdc = "create_clock -name clk_w -period 10.0 [get_ports clk_w]\n\
+               create_clock -name clk_r -period 13.0 [get_ports clk_r]\n\
+               set_clock_groups -asynchronous -group {clk_w} -group {clk_r}\n\
+               set_input_delay -clock clk_w 1.0 [get_ports {push ev_flag}]\n\
+               set_output_delay -clock clk_r 1.0 [get_ports flag_cnt*]\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let sv_path = tmp.path().join("event_fifo_1b.sv");
+    fs::write(&sv_path, sv).unwrap();
+    let parsed_sdc = SdcConstraints::parse(sdc).unwrap();
+    let lint_out = run_lint(
+        &LintRequest {
+            top: Some("event_fifo_1b".into()),
+            rtl_files: vec![sv_path],
+            sdc: Some(parsed_sdc),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let obls = cdc_verifier::formal::obligations::generate_obligations(
+        &lint_out.netlist,
+        &lint_out.setup,
+        &lint_out.plan,
+        cdc_verifier::formal::obligations::ObligationOptions::default(),
+    );
+    let fifo_obls: Vec<_> = obls
+        .iter()
+        .filter(|o| o.kind == cdc_verifier::formal::ObligationKind::Fifo)
+        .collect();
+    assert_eq!(fifo_obls.len(), 1, "expected 1 OBL-FIFO, got {:?}", obls);
+    match &fifo_obls[0].spec {
+        cdc_verifier::formal::ObligationSpec::Fifo { max_occupancy, .. } => {
+            assert_eq!(
+                *max_occupancy,
+                Some(4),
+                "expected 1-bit event FIFO backing storage capacity Some(4)"
+            );
+        }
+        other => panic!("unexpected spec: {other:?}"),
+    }
+}
+
+#[test]
+fn combined_reset_domain_unreset_fifo_mem_exempts_rdc_001_while_partial_reset_fails() {
+    let good_sv = r#"
+module combined_rst_fifo_mem (
+    input  logic       clk,
+    input  logic       rst_a_n,
+    input  logic       rst_b_n,
+    input  logic       wr_en,
+    input  logic [7:0] d_in,
+    input  logic [1:0] rd_idx,
+    output logic [7:0] rd_data
+);
+    wire all_rst_n = rst_a_n & rst_b_n;
+    logic r1, r2;
+    always_ff @(posedge clk or negedge all_rst_n) begin
+        if (!all_rst_n) begin
+            r1 <= 1'b0;
+            r2 <= 1'b0;
+        end else begin
+            r1 <= 1'b1;
+            r2 <= r1;
+        end
+    end
+    logic [7:0] src_q;
+    logic [1:0] wptr_q;
+    wire [31:0] cell_flat;
+    always_ff @(posedge clk or negedge r2) begin
+        if (!r2) begin
+            src_q  <= 8'd0;
+            wptr_q <= 2'd0;
+        end else begin
+            src_q <= d_in;
+            if (wr_en) wptr_q <= wptr_q + 2'd1;
+        end
+    end
+    genvar gi;
+    generate
+        for (gi = 0; gi < 4; gi = gi + 1) begin : g_cell
+            logic [7:0] entry;
+            always_ff @(posedge clk) begin
+                if (wr_en && (wptr_q == gi[1:0])) entry <= src_q;
+            end
+            assign cell_flat[gi*8 +: 8] = entry;
+        end
+    endgenerate
+    assign rd_data = cell_flat[rd_idx*8 +: 8];
+endmodule
+"#;
+    let bad_sv = r#"
+module partial_rst_fifo_mem (
+    input  logic       clk,
+    input  logic       rst_a_n,
+    input  logic       rst_b_n,
+    input  logic       wr_en,
+    input  logic [7:0] d_in,
+    input  logic [1:0] rd_idx,
+    output logic [7:0] rd_data
+);
+    logic [7:0] src_q;
+    logic [1:0] wptr_q;
+    wire [31:0] cell_flat;
+    always_ff @(posedge clk or negedge rst_b_n) begin
+        if (!rst_b_n) src_q <= 8'd0;
+        else          src_q <= d_in;
+    end
+    always_ff @(posedge clk or negedge rst_a_n) begin
+        if (!rst_a_n) wptr_q <= 2'd0;
+        else if (wr_en) wptr_q <= wptr_q + 2'd1;
+    end
+    genvar gi;
+    generate
+        for (gi = 0; gi < 4; gi = gi + 1) begin : g_cell
+            logic [7:0] entry;
+            always_ff @(posedge clk) begin
+                if (wr_en && (wptr_q == gi[1:0])) entry <= src_q;
+            end
+            assign cell_flat[gi*8 +: 8] = entry;
+        end
+    endgenerate
+    assign rd_data = cell_flat[rd_idx*8 +: 8];
+endmodule
+"#;
+    let sdc = "create_clock -name clk -period 10.0 [get_ports clk]\n\
+               set_input_delay -clock clk 1.0 [get_ports {wr_en d_in* rd_idx*}]\n\
+               set_output_delay -clock clk 1.0 [get_ports rd_data*]\n";
+    let (good_plan, _) =
+        run_inline_structural("combined_rst_fifo_mem", good_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !good_plan.rdc_findings.iter().any(|f| f.code == "RDC-001"),
+        "combined-reset gated unreset FIFO mem must not emit RDC-001: {:?}",
+        good_plan.rdc_findings
+    );
+
+    let (bad_plan, _) =
+        run_inline_structural("partial_rst_fifo_mem", bad_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        bad_plan.rdc_findings.iter().any(|f| f.code == "RDC-001"),
+        "partial-reset unreset FIFO mem whose enable omits rst_b_n must still emit RDC-001: {:?}",
+        bad_plan.rdc_findings
+    );
+}
+
+#[test]
+fn async_fifo_payload_fsm_control_through_proc_mux_dontcare_avoids_cdc_001() {
+    let mk_sv = |mod_name: &str, qualify_empty: bool| {
+        let cond = if qualify_empty {
+            "!req_empty && !busy_in"
+        } else {
+            "!busy_in"
+        };
+        format!(
+            r#"
+module {mod_name} (
+    input  logic       wclk,
+    input  logic       wrst_n,
+    input  logic       wpush,
+    input  logic [1:0] wflags,
+    input  logic       rclk,
+    input  logic       rrst_n,
+    input  logic       busy_in,
+    input  logic       done_in,
+    output logic [1:0] st_out
+);
+    logic [2:0] wbin, wgray, rbin, rgray;
+    logic [2:0] wgray_s1, wgray_s2, rgray_s1, rgray_s2;
+    logic [1:0] mem [0:3];
+    wire        wfull     = (wgray == {{~rgray_s2[2:1], rgray_s2[0]}});
+    wire        req_empty = (rgray == wgray_s2);
+    wire  [1:0] req_rdata = mem[rbin[1:0]];
+    wire        req_blocked = req_rdata[0];
+    wire        req_we      = req_rdata[1];
+
+    always_ff @(posedge wclk or negedge wrst_n) begin
+        if (!wrst_n) begin
+            wbin  <= 3'd0;
+            wgray <= 3'd0;
+            rgray_s1 <= 3'd0;
+            rgray_s2 <= 3'd0;
+        end else begin
+            rgray_s1 <= rgray;
+            rgray_s2 <= rgray_s1;
+            if (wpush && !wfull) begin
+                mem[wbin[1:0]] <= wflags;
+                wbin  <= wbin + 3'd1;
+                wgray <= (wbin + 3'd1) ^ ((wbin + 3'd1) >> 1);
+            end
+        end
+    end
+
+    localparam [1:0] ST_IDLE = 2'd0, ST_WR = 2'd1, ST_RD = 2'd2;
+    logic [1:0] st_q;
+    logic       req_rd_en;
+
+    always_comb begin
+        req_rd_en = 1'b0;
+        case (st_q)
+            ST_IDLE: if ({cond}) req_rd_en = 1'b1;
+            default: req_rd_en = 1'b0;
+        endcase
+    end
+
+    always_ff @(posedge rclk or negedge rrst_n) begin
+        if (!rrst_n) begin
+            rbin     <= 3'd0;
+            rgray    <= 3'd0;
+            wgray_s1 <= 3'd0;
+            wgray_s2 <= 3'd0;
+            st_q     <= ST_IDLE;
+        end else begin
+            wgray_s1 <= wgray;
+            wgray_s2 <= wgray_s1;
+            if (req_rd_en) begin
+                rbin  <= rbin + 3'd1;
+                rgray <= (rbin + 3'd1) ^ ((rbin + 3'd1) >> 1);
+            end
+            case (st_q)
+                ST_IDLE: begin
+                    if (req_rd_en) begin
+                        if (req_blocked) begin
+                            // hold ST_IDLE
+                        end else if (req_we) begin
+                            st_q <= ST_WR;
+                        end else begin
+                            st_q <= ST_RD;
+                        end
+                    end
+                end
+                ST_WR, ST_RD: begin
+                    if (done_in) st_q <= ST_IDLE;
+                end
+                default: st_q <= ST_IDLE;
+            endcase
+        end
+    end
+    assign st_out = st_q;
+endmodule
+"#
+        )
+    };
+    let sdc = "create_clock -name wclk -period 10.0 [get_ports wclk]\n\
+               create_clock -name rclk -period 13.0 [get_ports rclk]\n\
+               set_clock_groups -asynchronous -group {wclk} -group {rclk}\n\
+               set_input_delay -clock wclk 1.0 [get_ports {wpush wflags*}]\n\
+               set_input_delay -clock rclk 1.0 [get_ports {busy_in done_in}]\n\
+               set_output_delay -clock rclk 1.0 [get_ports st_out*]\n";
+
+    let (good_plan, _) = run_inline_structural(
+        "fifo_fsm_dontcare_ok",
+        &mk_sv("fifo_fsm_dontcare_ok", true),
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        !good_plan.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "qualified FIFO payload entering FSM control cone via proc_mux must not emit CDC-001: {:?}",
+        good_plan.hard_violations
+    );
+
+    let (bad_plan, _) = run_inline_structural(
+        "fifo_fsm_dontcare_bad",
+        &mk_sv("fifo_fsm_dontcare_bad", false),
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        bad_plan.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "unqualified FIFO payload entering FSM control cone must still emit CDC-001: {:?}",
+        bad_plan.hard_violations
+    );
+}
+
+#[test]
+fn constant_select_mux_before_sync_stage1_folds_without_cdc_003() {
+    // Pre-elaborated Yosys JSON netlist containing a dead constant-select `$mux` (S == 1'b1)
+    // in front of stage-1 and stage-2 of a 2-FF synchronizer (as left by unoptimized sync-reset branches).
+    let netlist_json = r#"{
+  "creator": "Yosys test",
+  "modules": {
+    "const_mux_sync": {
+      "attributes": { "top": "00000000000000000000000000000001" },
+      "ports": {
+        "clk_a": { "direction": "input", "bits": [2] },
+        "clk_b": { "direction": "input", "bits": [3] },
+        "rst_n": { "direction": "input", "bits": [4] },
+        "d_in":  { "direction": "input", "bits": [5] },
+        "q_out": { "direction": "output", "bits": [9] }
+      },
+      "cells": {
+        "$src_ff": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "00000000000000000000000000000001" },
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [2], "D": [5], "Q": [6] }
+        },
+        "$const_mux_s1": {
+          "type": "$mux",
+          "parameters": { "WIDTH": "00000000000000000000000000000001" },
+          "port_directions": { "A": "input", "B": "input", "S": "input", "Y": "output" },
+          "connections": { "A": ["0"], "B": [6], "S": ["1"], "Y": [7] }
+        },
+        "$sync_s1": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "00000000000000000000000000000001" },
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [3], "D": [7], "Q": [8] }
+        },
+        "$const_mux_s2": {
+          "type": "$mux",
+          "parameters": { "WIDTH": "00000000000000000000000000000001" },
+          "port_directions": { "A": "input", "B": "input", "S": "input", "Y": "output" },
+          "connections": { "A": ["0"], "B": [8], "S": ["1"], "Y": [10] }
+        },
+        "$sync_s2": {
+          "type": "$adff",
+          "parameters": { "ARST_POLARITY": "0", "ARST_VALUE": "0", "CLK_POLARITY": "1", "WIDTH": "00000000000000000000000000000001" },
+          "port_directions": { "ARST": "input", "CLK": "input", "D": "input", "Q": "output" },
+          "connections": { "ARST": [4], "CLK": [3], "D": [10], "Q": [9] }
+        }
+      },
+      "netnames": {
+        "clk_a":   { "bits": [2] },
+        "clk_b":   { "bits": [3] },
+        "rst_n":   { "bits": [4] },
+        "d_in":    { "bits": [5] },
+        "src_q":   { "bits": [6] },
+        "d_s1":    { "bits": [7] },
+        "sync_s1": { "bits": [8] },
+        "q_out":   { "bits": [9] },
+        "d_s2":    { "bits": [10] }
+      }
+    }
+  }
+}"#;
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports d_in]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports q_out]\n";
+    let tmp = tempfile::tempdir().unwrap();
+    let nl_path = tmp.path().join("const_mux_sync.json");
+    fs::write(&nl_path, netlist_json).unwrap();
+    let nl = cdc_verifier::ir::netlist::Netlist::from_yosys_json_file(&nl_path, None).unwrap();
+    let parsed_sdc = SdcConstraints::parse(sdc).unwrap();
+    let (_setup, plan, _rep) = cdc_verifier::pipeline::run::run_lint_on_netlist(
+        &nl,
+        &LintRequest {
+            sdc: Some(parsed_sdc),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        plan.sync_chains.len(),
+        1,
+        "constant-select mux aliases must fold so the 2-FF sync chain is recognized"
+    );
+    assert!(
+        !plan
+            .hard_violations
+            .iter()
+            .any(|f| f.code == "CDC-003" || f.code == "CDC-001"),
+        "constant-select mux before sync stage-1 must not emit CDC-003/CDC-001: {:?}",
+        plan.hard_violations
+    );
+}
+
+#[test]
+fn glitch_free_reset_sync_bypass_gate_avoids_rdc_003_while_unsafe_variants_fail() {
+    let good_low_sv = r#"
+module rst_sync_bypass_low (
+    input  logic clk,
+    input  logic rst_n,
+    input  logic d_in,
+    output logic q_out
+);
+    logic rst_meta_q, rst_sync_q;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rst_meta_q <= 1'b0;
+            rst_sync_q <= 1'b0;
+        end else begin
+            rst_meta_q <= 1'b1;
+            rst_sync_q <= rst_meta_q;
+        end
+    end
+    wire rst_sync_n = rst_n & rst_sync_q;
+    always_ff @(posedge clk or negedge rst_sync_n) begin
+        if (!rst_sync_n) q_out <= 1'b0;
+        else             q_out <= d_in;
+    end
+endmodule
+"#;
+    let good_high_sv = r#"
+module rst_sync_bypass_high (
+    input  logic clk,
+    input  logic rst,
+    input  logic d_in,
+    output logic q_out
+);
+    logic rst_meta_q, rst_sync_q;
+    always_ff @(posedge clk or posedge rst) begin
+        if (rst) begin
+            rst_meta_q <= 1'b1;
+            rst_sync_q <= 1'b1;
+        end else begin
+            rst_meta_q <= 1'b0;
+            rst_sync_q <= rst_meta_q;
+        end
+    end
+    wire rst_sync = rst | rst_sync_q;
+    always_ff @(posedge clk or posedge rst_sync) begin
+        if (rst_sync) q_out <= 1'b0;
+        else          q_out <= d_in;
+    end
+endmodule
+"#;
+    let bad_polarity_sv = r#"
+module rst_sync_bypass_bad_pol (
+    input  logic clk,
+    input  logic rst_n,
+    input  logic d_in,
+    output logic q_out
+);
+    logic rst_meta_q, rst_sync_q;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rst_meta_q <= 1'b0;
+            rst_sync_q <= 1'b0;
+        end else begin
+            rst_meta_q <= 1'b1;
+            rst_sync_q <= rst_meta_q;
+        end
+    end
+    // WRONG: OR releases asynchronously on rst_n 0->1!
+    wire rst_bad_n = rst_n | rst_sync_q;
+    always_ff @(posedge clk or negedge rst_bad_n) begin
+        if (!rst_bad_n) q_out <= 1'b0;
+        else            q_out <= d_in;
+    end
+endmodule
+"#;
+    let bad_mismatch_sv = r#"
+module rst_sync_bypass_mismatch (
+    input  logic clk,
+    input  logic rst_n,
+    input  logic rst_other_n,
+    input  logic d_in,
+    output logic q_out
+);
+    logic rst_meta_q, rst_sync_q;
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            rst_meta_q <= 1'b0;
+            rst_sync_q <= 1'b0;
+        end else begin
+            rst_meta_q <= 1'b1;
+            rst_sync_q <= rst_meta_q;
+        end
+    end
+    wire rst_bad_n = rst_other_n & rst_sync_q;
+    always_ff @(posedge clk or negedge rst_bad_n) begin
+        if (!rst_bad_n) q_out <= 1'b0;
+        else            q_out <= d_in;
+    end
+endmodule
+"#;
+    let bad_foreign_sv = r#"
+module rst_sync_bypass_foreign (
+    input  logic clk_a,
+    input  logic clk_b,
+    input  logic rst_n,
+    input  logic d_in,
+    output logic q_out
+);
+    logic rst_meta_q, rst_sync_q;
+    always_ff @(posedge clk_a or negedge rst_n) begin
+        if (!rst_n) begin
+            rst_meta_q <= 1'b0;
+            rst_sync_q <= 1'b0;
+        end else begin
+            rst_meta_q <= 1'b1;
+            rst_sync_q <= rst_meta_q;
+        end
+    end
+    wire rst_sync_a_n = rst_n & rst_sync_q;
+    always_ff @(posedge clk_b or negedge rst_sync_a_n) begin
+        if (!rst_sync_a_n) q_out <= 1'b0;
+        else               q_out <= d_in;
+    end
+endmodule
+"#;
+    let sdc1 = "create_clock -name clk -period 10.0 [get_ports clk]\n\
+                set_input_delay -clock clk 1.0 [get_ports d_in]\n\
+                set_output_delay -clock clk 1.0 [get_ports q_out]\n";
+    let (p_low, r_low) =
+        run_inline_structural("rst_sync_bypass_low", good_low_sv, sdc1, RunProfile::Benchmark);
+    assert!(
+        p_low.rdc_findings.is_empty() && r_low.verdict == Verdict::Pass,
+        "active-low rst_n & rst_sync_q must pass cleanly: {:?}",
+        p_low.rdc_findings
+    );
+
+    let (p_hi, r_hi) = run_inline_structural(
+        "rst_sync_bypass_high",
+        good_high_sv,
+        sdc1,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_hi.rdc_findings.is_empty() && r_hi.verdict == Verdict::Pass,
+        "active-high rst | rst_sync_q must pass cleanly: {:?}",
+        p_hi.rdc_findings
+    );
+
+    let (p_pol, _) = run_inline_structural(
+        "rst_sync_bypass_bad_pol",
+        bad_polarity_sv,
+        sdc1,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_pol.rdc_findings.iter().any(|f| f.code == "RDC-003"),
+        "wrong-polarity rst_n | rst_sync_q must still emit RDC-003: {:?}",
+        p_pol.rdc_findings
+    );
+
+    let (p_mis, _) = run_inline_structural(
+        "rst_sync_bypass_mismatch",
+        bad_mismatch_sv,
+        sdc1,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_mis.rdc_findings.iter().any(|f| f.code == "RDC-003"),
+        "mismatched raw reset rst_other_n & rst_sync_q must still emit RDC-003: {:?}",
+        p_mis.rdc_findings
+    );
+
+    let sdc2 = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+                create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+                set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+                set_input_delay -clock clk_b 1.0 [get_ports d_in]\n\
+                set_output_delay -clock clk_b 1.0 [get_ports q_out]\n";
+    let (p_for, _) = run_inline_structural(
+        "rst_sync_bypass_foreign",
+        bad_foreign_sv,
+        sdc2,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_for.rdc_findings.iter().any(|f| f.code == "RDC-002"),
+        "clk_a bypass reset driving clk_b flop must still emit RDC-002: {:?}",
+        p_for.rdc_findings
+    );
 }

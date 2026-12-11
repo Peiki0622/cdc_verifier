@@ -264,6 +264,10 @@ pub struct CdcConfig {
     #[serde(default)]
     pub resets: Vec<ResetRule>,
     pub port_domain_rules: Vec<PortDomainRule>,
+    /// Top-level input ports declared quasi-static by the sealed environment contract
+    /// (changed only while idle/quiescent; exempt from dynamic CDC-004/reconvergence).
+    #[serde(default)]
+    pub quasi_static_ports: Vec<String>,
     #[serde(default)]
     pub policy: VerifyPolicy,
 }

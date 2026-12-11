@@ -61,6 +61,11 @@
         }
       }
     },
+    "quasi_static_ports": {
+      "type": "array",
+      "default": [],
+      "items": { "type": "string", "minLength": 1 }
+    },
     "policy": {
       "type": "object",
       "additionalProperties": false,

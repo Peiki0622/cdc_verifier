@@ -600,7 +600,8 @@ fn branch_holds_self(nl: &Netlist, bit: BitId, q_bit: BitId, depth: usize) -> bo
     false
 }
 
-/// Follow `$buf` cells backwards only (stops at any real logic gate or sequential cell).
+/// Follow `$buf` cells and constant-select `$mux` aliases backwards only
+/// (stops at any real logic gate or sequential cell).
 pub fn peel_buf_only(nl: &Netlist, mut bit: BitId) -> BitId {
     for _ in 0..16 {
         if bit.is_const() {
@@ -618,14 +619,26 @@ pub fn peel_buf_only(nl: &Netlist, mut bit: BitId) -> BitId {
                 bit = a;
                 continue;
             }
+        } else if cell.kind == CellKind::Mux {
+            if let Some(sv) = cell
+                .input_bits("S")
+                .and_then(|v| v.first())
+                .and_then(|&s| crate::setup::reset_tree::eval_const_bit(nl, s))
+            {
+                let pin = if sv { "B" } else { "A" };
+                if let Some(&inp) = cell.input_bits(pin).and_then(|v| v.get(bit_pos as usize)) {
+                    bit = inp;
+                    continue;
+                }
+            }
         }
         break;
     }
     bit
 }
 
-/// Collect all real sinks of `bit` by looking through `$buf` cells, plus whether any visited bit
-/// drives a top-level output port.
+/// Collect all real sinks of `bit` by looking through `$buf` cells and constant-select `$mux`
+/// aliases, plus whether any visited bit drives a top-level output port.
 fn real_sinks_through_bufs(nl: &Netlist, start_bit: BitId) -> (Vec<(CellId, u16, u32)>, bool) {
     let mut out = Vec::new();
     let mut out_port_loaded = false;
@@ -647,6 +660,32 @@ fn real_sinks_through_bufs(nl: &Netlist, start_bit: BitId) -> (Vec<(CellId, u16,
                         queue.push_back(y);
                     }
                     continue;
+                }
+            } else if cell.kind == CellKind::Mux {
+                if let Some(sv) = cell
+                    .input_bits("S")
+                    .and_then(|v| v.first())
+                    .and_then(|&s| crate::setup::reset_tree::eval_const_bit(nl, s))
+                {
+                    let pin_name = cell
+                        .inputs
+                        .get(sink.pin_idx as usize)
+                        .map(|(n, _)| n.as_str())
+                        .unwrap_or("");
+                    if (sv && pin_name == "B") || (!sv && pin_name == "A") {
+                        if let Some(&y) = cell
+                            .output_bits("Y")
+                            .and_then(|v| v.get(sink.bit_pos as usize))
+                        {
+                            if seen.insert(y) {
+                                queue.push_back(y);
+                            }
+                            continue;
+                        }
+                    } else if (sv && pin_name == "A") || (!sv && pin_name == "B") {
+                        // Dead unselected branch of a constant-select `$mux`.
+                        continue;
+                    }
                 }
             }
             out.push((sink.cell_id, sink.pin_idx, sink.bit_pos));
@@ -900,6 +939,67 @@ pub fn single_flop_domain(setup: &SetupResult, cell_id: CellId) -> Option<(Domai
     }
 }
 
+/// Return `true` when `bit` is a declared quasi-static input port bit (from sealed `cdc.json`)
+/// or a same-domain register (up to 2 hops, e.g. `if (idle) cfg_q <= cfg_port`) whose data inputs
+/// come solely from declared quasi-static bits and constants.
+pub fn is_quasi_static_bit(nl: &Netlist, setup: &SetupResult, bit: BitId) -> bool {
+    fn rec(nl: &Netlist, setup: &SetupResult, bit: BitId, hops: usize) -> bool {
+        let dm = &setup.domain_map;
+        if dm.quasi_static_port_bits.is_empty() {
+            return false;
+        }
+        let peeled = peel_buf_only(nl, bit);
+        if dm.quasi_static_port_bits.contains(&peeled) {
+            return true;
+        }
+        if hops == 0 {
+            return false;
+        }
+        let Some(BitDriver::CellOut {
+            cell_id, bit_pos, ..
+        }) = nl.driver_of(peeled)
+        else {
+            return false;
+        };
+        let cell = nl.cell(cell_id);
+        if !cell.kind.is_flop() {
+            return false;
+        }
+        let Some((ff_dom, _)) = single_flop_domain(setup, cell_id) else {
+            return false;
+        };
+        let hold = peel_hold_mux(nl, cell_id, bit_pos as usize);
+        if hold.data_bits.is_empty() {
+            return false;
+        }
+        let mut saw_non_const = false;
+        let ok = hold.data_bits.iter().all(|&db| {
+            let p = peel_buf_only(nl, db);
+            if p.is_const() || p == peeled {
+                return true;
+            }
+            saw_non_const = true;
+            // Ensure source stays synchronous to `ff_dom` (never cross async domains without sync).
+            let same_dom = match nl.driver_of(p) {
+                Some(BitDriver::Port { .. }) => dm
+                    .input_port_bit_domain
+                    .get(&p)
+                    .map(|&pdom| dm.relation(pdom, ff_dom) == ClockRelation::Synchronous)
+                    .unwrap_or(true),
+                Some(BitDriver::CellOut {
+                    cell_id: src_cid, ..
+                }) if nl.cell(src_cid).kind.is_flop() => single_flop_domain(setup, src_cid)
+                    .map(|(sdom, _)| dm.relation(sdom, ff_dom) == ClockRelation::Synchronous)
+                    .unwrap_or(false),
+                _ => false,
+            };
+            same_dom && rec(nl, setup, p, hops - 1)
+        });
+        ok && saw_non_const
+    }
+    rec(nl, setup, bit, 2)
+}
+
 /// Check if a source bit belongs to a declared domain (either from a FF or a typed input port).
 pub fn direct_source_domain(
     nl: &Netlist,
@@ -914,7 +1014,8 @@ pub fn direct_source_domain(
             let dom = *setup.domain_map.input_port_bit_domain.get(&peeled)?;
             let port = &nl.ports[port_idx as usize];
             let name = port.display_bit(bit_pos as usize);
-            let is_static = allow_static_attr && bit_has_attr_ci(nl, peeled, "cdc_static");
+            let is_static = setup.domain_map.quasi_static_port_bits.contains(&peeled)
+                || (allow_static_attr && bit_has_attr_ci(nl, peeled, "cdc_static"));
             Some((dom, name, None, is_static))
         }
         BitDriver::CellOut {
@@ -924,8 +1025,9 @@ pub fn direct_source_domain(
             if cell.kind.is_flop() {
                 let (dom, _) = single_flop_domain(setup, cell_id)?;
                 let name = nl.bit_label(peeled);
-                let is_static = allow_static_attr
-                    && cell_or_q_has_attr_ci(nl, cell_id, bit_pos as usize, "cdc_static");
+                let is_static = is_quasi_static_bit(nl, setup, peeled)
+                    || (allow_static_attr
+                        && cell_or_q_has_attr_ci(nl, cell_id, bit_pos as usize, "cdc_static"));
                 return Some((dom, name, Some(cell_id), is_static));
             }
             if matches!(cell.kind, CellKind::MemV2 | CellKind::MemRdV2) {
@@ -1435,6 +1537,11 @@ pub fn detect_synchronizers(
             }
 
             if stage_cells.len() < opts.min_sync_stages {
+                // A lone flop with a synchronous clear/reset (e.g. `addr_q <= drive_cmd ? req_addr : '0`)
+                // may be an MCP/handshake capture register qualified by `srst`; defer to `rules.rs`.
+                if stage_cells.len() == 1 && !hold.srst_bits.is_empty() {
+                    continue;
+                }
                 handled_ff_bits.insert((stage1_cid, bit_pos as u32));
                 if let Some(sdc_line) = fp_exempt_line {
                     hard_violations.push(Finding::structural(
@@ -1531,7 +1638,7 @@ pub fn detect_synchronizers(
     }
 
     let (sync_buses, chain_to_group) =
-        group_sync_buses(nl, opts, &mut sync_chains, &mut hard_violations);
+        group_sync_buses(nl, setup, opts, &mut sync_chains, &mut hard_violations);
 
     for (idx, sc) in sync_chains.iter().enumerate() {
         let src_d = dm.domain_by_name[&sc.src_domain];
@@ -1610,8 +1717,257 @@ pub fn detect_synchronizers(
     }
 }
 
+fn parse_trailing_bit_index(name: &str) -> Option<usize> {
+    let trimmed = name.trim_end();
+    if !trimmed.ends_with(']') {
+        return None;
+    }
+    let open = trimmed.rfind('[')?;
+    trimmed[open + 1..trimmed.len() - 1].parse::<usize>().ok()
+}
+
+/// Try partitioning a multi-bit bus into equal-width contiguous Gray-coded sub-buses
+/// (e.g. a 2D packed SystemVerilog array `logic [N-1:0][W-1:0] gray_arr` flattened to `N*W` bits).
+/// Returns contiguous index chunks `(lane_idxs, lo_bit, hi_bit)` iff every lane independently
+/// satisfies structural Gray encoding (`detect_gray_code_hint(...).0 == true`).
+fn split_packed_gray_lanes(
+    nl: &Netlist,
+    sync_chains: &[SyncChain],
+    idxs: &[usize],
+) -> Option<Vec<(Vec<usize>, usize, usize)>> {
+    let n = idxs.len();
+    if n < 4 {
+        return None;
+    }
+    let mut ordered: Vec<(usize, usize)> = idxs
+        .iter()
+        .enumerate()
+        .map(|(pos, &ci)| {
+            let key = parse_trailing_bit_index(&sync_chains[ci].src_name)
+                .or_else(|| {
+                    sync_chains[ci]
+                        .stage_names
+                        .last()
+                        .and_then(|s| parse_trailing_bit_index(s))
+                })
+                .unwrap_or(pos);
+            (key, ci)
+        })
+        .collect();
+    ordered.sort_by_key(|&(k, ci)| (k, sync_chains[ci].src_bit_id));
+
+    // Prefer the largest valid Gray lane width so a 4-bit Gray lane is kept intact
+    // rather than being split into two 2-bit slices.
+    for lw in (2..n).rev() {
+        if n % lw != 0 {
+            continue;
+        }
+        let mut lanes = Vec::with_capacity(n / lw);
+        let mut all_ok = true;
+        for chunk in ordered.chunks(lw) {
+            let chunk_idxs: Vec<usize> = chunk.iter().map(|&(_, ci)| ci).collect();
+            let mut chunk_src_bits: Vec<u32> = chunk_idxs
+                .iter()
+                .map(|&ci| sync_chains[ci].src_bit_id)
+                .collect();
+            chunk_src_bits.sort_unstable();
+            chunk_src_bits.dedup();
+            if chunk_src_bits.len() != lw || !detect_gray_code_hint(nl, &chunk_src_bits).0 {
+                all_ok = false;
+                break;
+            }
+            let lo = chunk.first().map(|&(k, _)| k).unwrap_or(0);
+            let hi = chunk.last().map(|&(k, _)| k).unwrap_or(lo + lw - 1);
+            lanes.push((chunk_idxs, lo, hi));
+        }
+        if all_ok {
+            return Some(lanes);
+        }
+    }
+    None
+}
+
+/// Check whether every bit of a packed multi-bit synchronized register is an independent 1-bit
+/// status flag (e.g. `logic [1:0] rx_xoff_state` for two independent channels) rather than a
+/// correlated multi-bit value (binary counter, data word, or shared-decoder one-hot vector).
+///
+/// Soundness requires BOTH:
+/// 1. Source independence: each bit is flop-driven, has non-empty non-quasi-static local source
+///    support, and no two bits share any non-quasi-static driving flop Q bit, primary input port,
+///    or combinational gate in their immediate source update cones.
+/// 2. Destination independence: no two synchronized tail bits ever meet in the same destination
+///    combinational cell or destination flop capture cone.
+fn are_independent_1bit_flags(
+    nl: &Netlist,
+    setup: &SetupResult,
+    sync_chains: &[SyncChain],
+    idxs: &[usize],
+) -> bool {
+    if idxs.len() < 2 {
+        return false;
+    }
+    let dm = &setup.domain_map;
+    let src_bit_set: HashSet<BitId> = idxs
+        .iter()
+        .map(|&ci| peel_buf_only(nl, BitId(sync_chains[ci].src_bit_id)))
+        .collect();
+    if src_bit_set.len() != idxs.len() {
+        return false;
+    }
+
+    // 1. Source-side pairwise disjointness.
+    let mut seen_src_comb: HashSet<CellId> = HashSet::new();
+    let mut seen_src_qbits: HashSet<BitId> = HashSet::new();
+    let mut seen_src_ports: HashSet<String> = HashSet::new();
+
+    for &ci in idxs {
+        let q = peel_buf_only(nl, BitId(sync_chains[ci].src_bit_id));
+        let Some(BitDriver::CellOut {
+            cell_id: q_cid,
+            bit_pos: q_bpos,
+            ..
+        }) = nl.driver_of(q)
+        else {
+            return false;
+        };
+        let q_cell = nl.cell(q_cid);
+        if !q_cell.kind.is_flop() {
+            return false;
+        }
+        let Some(ref ff) = q_cell.ff_info else {
+            return false;
+        };
+        let hold = peel_hold_mux(nl, q_cid, q_bpos as usize);
+        let mut queue: VecDeque<BitId> = hold
+            .data_bits
+            .iter()
+            .copied()
+            .chain(hold.enable_bits.iter().copied())
+            .chain(ff.en_bit)
+            .filter(|b| !b.is_const())
+            .collect();
+        let mut local_seen: HashSet<BitId> = queue.iter().copied().collect();
+        let mut local_comb: HashSet<CellId> = HashSet::new();
+        let mut local_qbits: HashSet<BitId> = HashSet::new();
+        let mut local_ports: HashSet<String> = HashSet::new();
+
+        while let Some(cur) = queue.pop_front() {
+            let p = peel_buf_only(nl, cur);
+            if p.is_const() || p == q {
+                continue;
+            }
+            if dm.quasi_static_port_bits.contains(&p)
+                || is_quasi_static_bit(nl, setup, p)
+                || dm.clock_port_bits.contains(&p)
+                || dm.reset_port_bits.contains(&p)
+            {
+                continue;
+            }
+            if src_bit_set.contains(&p) {
+                // Cross-bit dependency within the same bus (e.g. binary counter/shift reg).
+                return false;
+            }
+            match nl.driver_of(p) {
+                Some(BitDriver::Port { port_idx, .. }) => {
+                    let pname = nl.ports[port_idx as usize].name.clone();
+                    local_ports.insert(pname);
+                }
+                Some(BitDriver::CellOut { cell_id, .. }) => {
+                    let c = nl.cell(cell_id);
+                    if c.kind.is_flop() {
+                        local_qbits.insert(p);
+                    } else if c.kind.is_combinational() {
+                        if local_comb.len() > 256 {
+                            return false;
+                        }
+                        local_comb.insert(cell_id);
+                        for (_, ins) in &c.inputs {
+                            for &ib in ins {
+                                if !ib.is_const() && local_seen.insert(ib) {
+                                    queue.push_back(ib);
+                                }
+                            }
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if local_qbits.is_empty() && local_ports.is_empty() {
+            return false;
+        }
+        if !local_comb.is_disjoint(&seen_src_comb)
+            || !local_qbits.is_disjoint(&seen_src_qbits)
+            || !local_ports.is_disjoint(&seen_src_ports)
+        {
+            return false;
+        }
+        seen_src_comb.extend(local_comb);
+        seen_src_qbits.extend(local_qbits);
+        seen_src_ports.extend(local_ports);
+    }
+
+    // 2. Destination-side pairwise disjointness (no reconvergence in combinational or flop cones).
+    let mut seen_dst_comb: HashSet<CellId> = HashSet::new();
+    let mut seen_dst_ff_sinks: HashSet<(CellId, u32)> = HashSet::new();
+
+    for &ci in idxs {
+        let tail = peel_buf_only(nl, BitId(sync_chains[ci].tail_q_bit_id));
+        let mut queue: VecDeque<BitId> = VecDeque::from([tail]);
+        let mut local_bits: HashSet<BitId> = HashSet::from([tail]);
+        let mut local_comb: HashSet<CellId> = HashSet::new();
+        let mut local_ff_sinks: HashSet<(CellId, u32)> = HashSet::new();
+
+        while let Some(cur) = queue.pop_front() {
+            for &crate::ir::netlist::BitSink {
+                cell_id: cid,
+                pin_idx,
+                bit_pos: bpos,
+            } in nl.sinks_of(cur)
+            {
+                let c = nl.cell(cid);
+                if c.kind.is_flop() {
+                    let pin = c.inputs.get(pin_idx as usize).map(|(k, _)| k.as_str());
+                    if pin == Some("D") {
+                        local_ff_sinks.insert((cid, bpos));
+                    } else {
+                        // Control pin (EN / SRST / ARST) affects every bit of the flop.
+                        local_ff_sinks.insert((cid, u32::MAX));
+                    }
+                } else if c.kind.is_combinational() {
+                    if local_comb.len() > 256 {
+                        return false;
+                    }
+                    local_comb.insert(cid);
+                    for (_, outs) in &c.outputs {
+                        for &ob in outs {
+                            if !ob.is_const() && local_bits.insert(ob) {
+                                queue.push_back(ob);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if !local_comb.is_disjoint(&seen_dst_comb)
+            || !local_ff_sinks.is_disjoint(&seen_dst_ff_sinks)
+        {
+            return false;
+        }
+        seen_dst_comb.extend(local_comb);
+        seen_dst_ff_sinks.extend(local_ff_sinks);
+    }
+
+    true
+}
+
 fn group_sync_buses(
     nl: &Netlist,
+    setup: &SetupResult,
     opts: &StructuralOptions,
     sync_chains: &mut [SyncChain],
     hard_violations: &mut Vec<Finding>,
@@ -1646,6 +2002,65 @@ fn group_sync_buses(
             continue;
         }
 
+        let (structural_gray, attr_gray) = detect_gray_code_hint(nl, &src_bits);
+        let gray_hint = structural_gray || attr_gray;
+
+        // 2D packed independent Gray counters (e.g. `logic [7:0][3:0] db_gray` flattened to 32b):
+        // split into per-lane `SyncBus`es so CDC-004 does not false-positive and each lane still
+        // receives its own formal `OBL-GRAY` proof obligation.
+        if !gray_hint {
+            if let Some(lanes) = split_packed_gray_lanes(nl, sync_chains, &idxs) {
+                for (lane_idxs, lo, hi) in lanes {
+                    bus_counter += 1;
+                    let bus_id = format!("bus_{bus_counter}");
+                    let mut lane_src_bits: Vec<u32> = lane_idxs
+                        .iter()
+                        .map(|&i| sync_chains[i].src_bit_id)
+                        .collect();
+                    lane_src_bits.sort_unstable();
+                    lane_src_bits.dedup();
+                    let lane_tail_bits: Vec<u32> = lane_idxs
+                        .iter()
+                        .map(|&i| sync_chains[i].tail_q_bit_id)
+                        .collect();
+                    let min_depth = lane_idxs
+                        .iter()
+                        .map(|&i| sync_chains[i].depth)
+                        .min()
+                        .unwrap_or(2);
+                    for &i in &lane_idxs {
+                        chain_to_group.insert(i, bus_id.clone());
+                        sync_chains[i].scheme = SyncScheme::GrayBus;
+                    }
+                    sync_buses.push(SyncBus {
+                        bus_id,
+                        src_domain: src_dom_name.clone(),
+                        dst_domain: dst_dom_name.clone(),
+                        src_base_name: format!("{src_base}[{hi}:{lo}]"),
+                        dst_base_name: format!("{dst_base}[{hi}:{lo}]"),
+                        width: lane_idxs.len(),
+                        src_bit_ids: lane_src_bits,
+                        tail_q_bit_ids: lane_tail_bits,
+                        min_depth,
+                        structural_gray_hint: true,
+                        attr_only_gray_hint: false,
+                        scheme: SyncScheme::GrayBus,
+                        equivalence_key: canonical_equivalence_key(&src_base),
+                    });
+                }
+                continue;
+            }
+
+            // Packed vector of structurally independent 1-bit status flags (disjoint source &
+            // destination cones): keep each bit as an independent 1-bit `SyncChain`.
+            if are_independent_1bit_flags(nl, setup, sync_chains, &idxs) {
+                for &i in &idxs {
+                    chain_to_group.insert(i, sync_chains[i].chain_id.clone());
+                }
+                continue;
+            }
+        }
+
         bus_counter += 1;
         let bus_id = format!("bus_{bus_counter}");
         let tail_bits: Vec<u32> = idxs.iter().map(|&i| sync_chains[i].tail_q_bit_id).collect();
@@ -1655,8 +2070,6 @@ fn group_sync_buses(
             .min()
             .unwrap_or(2);
 
-        let (structural_gray, attr_gray) = detect_gray_code_hint(nl, &src_bits);
-        let gray_hint = structural_gray || attr_gray;
         let scheme = if gray_hint {
             SyncScheme::GrayBus
         } else {
@@ -1968,85 +2381,309 @@ fn is_bit_blasted_gray_arms(nl: &Netlist, arms: &[BitId]) -> bool {
     true
 }
 
-/// Determine whether a multi-bit synchronized source bus has Gray-code evidence, returning
-/// `(structural_xor_gray, attr_cdc_gray)` (`$xor` shift pattern `A[k] == B[k+1]` vs `(* cdc_gray *)`).
-fn detect_gray_code_hint(nl: &Netlist, src_bit_ids: &[u32]) -> (bool, bool) {
-    let n = src_bit_ids.len();
-    if n < 2 {
-        return (false, false);
+/// Peel nested `Mux`/`Pmux`/`Bmux`/`Bwmux` trees on a Gray-register D-input, dropping self-hold
+/// loops (`q_bit`) and constant-0 reset/default branches, and deduplicating structurally identical
+/// update expressions (e.g. `bin2gray(ptr + 1)` assigned from multiple FSM `case` branches).
+fn collect_gray_update_arms(
+    nl: &Netlist,
+    bit: BitId,
+    q_bit: Option<BitId>,
+    depth: usize,
+    out: &mut Vec<BitId>,
+) -> bool {
+    let p = peel_buf_only(nl, bit);
+    if q_bit.is_some_and(|q| p == q) || p == BitId::CONST_0 || p == BitId::CONST_X {
+        return true;
     }
-
-    let mut attr_gray = false;
-    let mut single_arms: Vec<BitId> = Vec::with_capacity(n);
-    let mut all_single_unmuxed = true;
-
-    for &raw_b in src_bit_ids {
-        let b = BitId(raw_b);
-        if bit_has_attr_ci(nl, b, "cdc_gray") {
-            attr_gray = true;
-        }
-        let peeled = peel_buf_only(nl, b);
-        let arm = match nl.driver_of(peeled) {
-            Some(BitDriver::CellOut {
-                cell_id, bit_pos, ..
-            }) => {
-                let cell = nl.cell(cell_id);
-                if cell_or_q_has_attr_ci(nl, cell_id, bit_pos as usize, "cdc_gray") {
-                    attr_gray = true;
+    if p.is_const() {
+        return false;
+    }
+    if depth > 0 {
+        if let Some(BitDriver::CellOut {
+            cell_id, bit_pos, ..
+        }) = nl.driver_of(p)
+        {
+            let c = nl.cell(cell_id);
+            let bpos = bit_pos as usize;
+            match c.kind {
+                CellKind::Mux | CellKind::Bwmux => {
+                    let (Some(a), Some(b)) = (c.input_bits("A"), c.input_bits("B")) else {
+                        return false;
+                    };
+                    let (Some(&ab), Some(&bb)) = (a.get(bpos), b.get(bpos)) else {
+                        return false;
+                    };
+                    return collect_gray_update_arms(nl, ab, q_bit, depth - 1, out)
+                        && collect_gray_update_arms(nl, bb, q_bit, depth - 1, out);
                 }
-                if cell.kind.is_flop() {
-                    let view = peel_hold_mux(nl, cell_id, bit_pos as usize);
-                    if view.data_bits.len() == 1 {
-                        Some(peel_buf_only(nl, view.data_bits[0]))
-                    } else {
-                        None
+                CellKind::Pmux => {
+                    let (Some(a), Some(b), Some(y)) =
+                        (c.input_bits("A"), c.input_bits("B"), c.output_bits("Y"))
+                    else {
+                        return false;
+                    };
+                    let w = y.len().max(1);
+                    let Some(&ab) = a.get(bpos) else {
+                        return false;
+                    };
+                    if !collect_gray_update_arms(nl, ab, q_bit, depth - 1, out) {
+                        return false;
                     }
-                } else {
-                    Some(peeled)
+                    let lanes = b.len() / w;
+                    for lane in 0..lanes {
+                        if let Some(&bb) = b.get(lane * w + bpos) {
+                            if !collect_gray_update_arms(nl, bb, q_bit, depth - 1, out) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
                 }
-            }
-            _ => Some(peeled),
-        };
-        match arm {
-            Some(db) if !db.is_const() => {
-                if matches!(
-                    nl.driver_of(db),
-                    Some(BitDriver::CellOut { cell_id, .. })
-                        if matches!(
-                            nl.cell(cell_id).kind,
-                            CellKind::Mux | CellKind::Pmux | CellKind::Bmux | CellKind::Bwmux
-                        )
-                ) {
-                    all_single_unmuxed = false;
-                } else {
-                    single_arms.push(db);
+                CellKind::Bmux => {
+                    let (Some(a), Some(y)) = (c.input_bits("A"), c.output_bits("Y")) else {
+                        return false;
+                    };
+                    let w = y.len().max(1);
+                    let lanes = a.len() / w;
+                    for lane in 0..lanes {
+                        if let Some(&ab) = a.get(lane * w + bpos) {
+                            if !collect_gray_update_arms(nl, ab, q_bit, depth - 1, out) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
                 }
+                _ => {}
             }
-            _ => all_single_unmuxed = false,
         }
     }
-
-    if !all_single_unmuxed || single_arms.len() != n {
-        return (false, attr_gray);
+    if !out
+        .iter()
+        .any(|&existing| bits_structurally_equiv(nl, existing, p, 4))
+    {
+        out.push(p);
     }
+    out.len() <= 2
+}
 
+fn is_inverted_of(nl: &Netlist, arm: BitId, target: BitId) -> bool {
+    let p = peel_buf_only(nl, arm);
+    let Some(BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    }) = nl.driver_of(p)
+    else {
+        return false;
+    };
+    let c = nl.cell(cell_id);
+    if c.kind == CellKind::Not {
+        return c
+            .input_bits("A")
+            .and_then(|v| v.get(bit_pos as usize))
+            .is_some_and(|&a| peel_buf_only(nl, a) == target);
+    }
+    if c.type_name == "$logic_not" {
+        return c
+            .input_bits("A")
+            .is_some_and(|v| v.len() == 1 && peel_buf_only(nl, v[0]) == target);
+    }
+    if c.kind == CellKind::Xor {
+        if let (Some(a), Some(b)) = (c.input_bits("A"), c.input_bits("B")) {
+            let pos = bit_pos as usize;
+            if let (Some(&ab), Some(&bb)) = (a.get(pos), b.get(pos)) {
+                let pa = peel_buf_only(nl, ab);
+                let pb = peel_buf_only(nl, bb);
+                return (pa == BitId::CONST_1 && pb == target)
+                    || (pb == BitId::CONST_1 && pa == target);
+            }
+        }
+    }
+    false
+}
+
+/// Detect N-bit Johnson / twisted-ring Gray counter: `{q[n-2:0], ~q[n-1]}` or `{~q[0], q[n-1:1]}`.
+fn is_johnson_counter_arms(nl: &Netlist, q_bits: &[BitId], arms: &[BitId]) -> bool {
+    let n = q_bits.len();
+    if n < 2 || arms.len() != n {
+        return false;
+    }
+    // Check both bit orderings (q_bits may be sorted by BitId, not necessarily LSB-to-MSB).
+    // In a Johnson counter, every arm[i] equals some distinct q[j] EXCEPT exactly one arm[i]
+    // equals !q[j], and the resulting permutation is a single N-cycle.
+    let mut next_idx: Vec<usize> = Vec::with_capacity(n);
+    let mut inv_count = 0usize;
+    for &arm in arms {
+        let pa = peel_buf_only(nl, arm);
+        if let Some(j) = q_bits.iter().position(|&q| q == pa) {
+            next_idx.push(j);
+        } else if let Some(j) = q_bits.iter().position(|&q| is_inverted_of(nl, pa, q)) {
+            next_idx.push(j);
+            inv_count += 1;
+        } else {
+            return false;
+        }
+    }
+    if inv_count != 1 {
+        return false;
+    }
+    let mut visited = vec![false; n];
+    let mut cur = 0usize;
+    for _ in 0..n {
+        if visited[cur] {
+            return false;
+        }
+        visited[cur] = true;
+        cur = next_idx[cur];
+    }
+    cur == 0
+}
+
+/// Detect direct Gray-space / per-bit self-toggle registers:
+/// - `q[k] <= en[k] ? ~q[k] : q[k]` (every arm is `$not(q[k])`), or
+/// - `q[k] <= q[k] ^ toggle_mask[k]` (every arm is `$xor(q[k], m[k])`, no `$add`).
+/// Formal `OBL-GRAY` still proves `popcount(q ^ $past(q)) <= 1`.
+fn is_self_toggle_arms(nl: &Netlist, q_bits: &[BitId], arms: &[BitId]) -> bool {
+    let n = q_bits.len();
+    if n < 2 || arms.len() != n {
+        return false;
+    }
+    if q_bits
+        .iter()
+        .zip(arms.iter())
+        .all(|(&q, &a)| is_inverted_of(nl, a, q))
+    {
+        return true;
+    }
+    q_bits.iter().zip(arms.iter()).all(|(&q, &a)| {
+        let pa = peel_buf_only(nl, a);
+        let Some(BitDriver::CellOut {
+            cell_id, bit_pos, ..
+        }) = nl.driver_of(pa)
+        else {
+            return false;
+        };
+        let c = nl.cell(cell_id);
+        if c.kind != CellKind::Xor {
+            return false;
+        }
+        let pos = bit_pos as usize;
+        let Some(&ab) = c.input_bits("A").and_then(|v| v.get(pos)) else {
+            return false;
+        };
+        let Some(&bb) = c.input_bits("B").and_then(|v| v.get(pos)) else {
+            return false;
+        };
+        let pa_in = peel_buf_only(nl, ab);
+        let pb_in = peel_buf_only(nl, bb);
+        (pa_in == q && !pb_in.is_const()) || (pb_in == q && !pa_in.is_const())
+    })
+}
+
+fn arms_match_gray_xor(nl: &Netlist, arms: &[BitId]) -> bool {
+    let n = arms.len();
+    if n < 2 {
+        return false;
+    }
     if let Some(BitDriver::CellOut {
         cell_id: first_xor, ..
-    }) = nl.driver_of(single_arms[0])
+    }) = nl.driver_of(arms[0])
     {
         let mut positions = BTreeSet::new();
-        let same_xor = single_arms.iter().all(|&db| match nl.driver_of(db) {
+        let same_xor = arms.iter().all(|&db| match nl.driver_of(db) {
             Some(BitDriver::CellOut {
                 cell_id, bit_pos, ..
             }) if cell_id == first_xor => positions.insert(bit_pos),
             _ => false,
         });
         if same_xor && positions.len() == n && is_gray_shift_xor_cell(nl, first_xor, n) {
-            return (true, attr_gray);
+            return true;
         }
     }
+    is_bit_blasted_gray_arms(nl, arms)
+}
 
-    (is_bit_blasted_gray_arms(nl, &single_arms), attr_gray)
+/// Determine whether a multi-bit synchronized source bus has Gray-code evidence, returning
+/// `(structural_gray, attr_cdc_gray)` across `(b >> 1) ^ b`, Johnson counters, self-toggle Gray
+/// registers, and delayed shadow copies of Gray registers (backed by formal `OBL-GRAY`).
+fn detect_gray_code_hint(nl: &Netlist, src_bit_ids: &[u32]) -> (bool, bool) {
+    fn rec(nl: &Netlist, src_bit_ids: &[u32], depth: usize) -> (bool, bool) {
+        let n = src_bit_ids.len();
+        if n < 2 {
+            return (false, false);
+        }
+
+        let mut attr_gray = false;
+        let mut q_bits: Vec<BitId> = Vec::with_capacity(n);
+        let mut per_bit_arms: Vec<Vec<BitId>> = Vec::with_capacity(n);
+
+        for &raw_b in src_bit_ids {
+            let b = BitId(raw_b);
+            if bit_has_attr_ci(nl, b, "cdc_gray") {
+                attr_gray = true;
+            }
+            let peeled = peel_buf_only(nl, b);
+            q_bits.push(peeled);
+            let mut bit_arms = Vec::new();
+            let ok = match nl.driver_of(peeled) {
+                Some(BitDriver::CellOut {
+                    cell_id, bit_pos, ..
+                }) => {
+                    let cell = nl.cell(cell_id);
+                    if cell_or_q_has_attr_ci(nl, cell_id, bit_pos as usize, "cdc_gray") {
+                        attr_gray = true;
+                    }
+                    if cell.kind.is_flop() {
+                        let view = peel_hold_mux(nl, cell_id, bit_pos as usize);
+                        !view.data_bits.is_empty()
+                            && view.data_bits.iter().all(|&db| {
+                                collect_gray_update_arms(nl, db, Some(peeled), 6, &mut bit_arms)
+                            })
+                    } else {
+                        collect_gray_update_arms(nl, peeled, None, 6, &mut bit_arms)
+                    }
+                }
+                _ => collect_gray_update_arms(nl, peeled, None, 6, &mut bit_arms),
+            };
+            if !ok || bit_arms.is_empty() {
+                return (false, attr_gray);
+            }
+            per_bit_arms.push(bit_arms);
+        }
+
+        let max_arms = per_bit_arms.iter().map(Vec::len).max().unwrap_or(0);
+        if max_arms == 0 || max_arms > 2 {
+            return (false, attr_gray);
+        }
+        let all_gray = (0..max_arms).all(|arm_idx| {
+            let slice: Vec<BitId> = per_bit_arms
+                .iter()
+                .map(|v| v[arm_idx.min(v.len() - 1)])
+                .collect();
+            if arms_match_gray_xor(nl, &slice)
+                || is_johnson_counter_arms(nl, &q_bits, &slice)
+                || is_self_toggle_arms(nl, &q_bits, &slice)
+            {
+                return true;
+            }
+            // Delayed / shadow copy of a Gray-coded flop (e.g. `published_gray <= write_gray`).
+            if depth > 0
+                && slice.iter().zip(q_bits.iter()).all(|(&s, &q)| {
+                    s != q
+                        && matches!(
+                            nl.driver_of(s),
+                            Some(BitDriver::CellOut { cell_id, .. }) if nl.cell(cell_id).kind.is_flop()
+                        )
+                })
+            {
+                let next_ids: Vec<u32> = slice.iter().map(|b| b.0).collect();
+                let (sub_gray, _) = rec(nl, &next_ids, depth - 1);
+                return sub_gray;
+            }
+            false
+        });
+        (all_gray, attr_gray)
+    }
+    rec(nl, src_bit_ids, 2)
 }
 
 /// Infer `(src_domain, dst_domain)` for a recognized CDC blackbox primitive from its clock pins.

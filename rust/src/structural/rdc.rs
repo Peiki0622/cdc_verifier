@@ -21,7 +21,10 @@ use crate::model::{ClockRelation, Finding, RunProfile, Severity};
 use crate::setup::census::SetupResult;
 use crate::setup::clock_tree::eval_static_bit;
 use crate::setup::domain_map::{DomainId, DomainMap};
-use crate::setup::reset_tree::{eval_const_bit, primary_async_reset_of_flop_bit, trace_buf_not};
+use crate::setup::reset_tree::{
+    eval_const_bit, match_reset_sync_bypass, primary_async_reset_of_flop_bit, trace_buf_not,
+    ResetSyncChain,
+};
 use crate::structural::sync_detect::{
     cell_or_q_has_attr_ci, single_flop_domain, strip_trailing_bit_index, StructuralOptions,
 };
@@ -83,15 +86,23 @@ struct CtrlTrace {
     truncated: bool,
 }
 
-fn trace_ctrl(nl: &Netlist, dm: &DomainMap, net: BitId, max_hops: usize) -> CtrlTrace {
+fn trace_ctrl(
+    nl: &Netlist,
+    dm: &DomainMap,
+    chains: &[ResetSyncChain],
+    net: BitId,
+    max_hops: usize,
+) -> CtrlTrace {
     let mut t = CtrlTrace::default();
-    trace_ctrl_rec(nl, dm, net, Some(false), 0, max_hops, &mut t);
+    trace_ctrl_rec(nl, dm, chains, net, Some(false), 0, max_hops, &mut t);
     t
 }
 
+#[allow(clippy::too_many_arguments)]
 fn trace_ctrl_rec(
     nl: &Netlist,
     dm: &DomainMap,
+    chains: &[ResetSyncChain],
     net: BitId,
     parity: Option<bool>,
     depth: usize,
@@ -144,6 +155,7 @@ fn trace_ctrl_rec(
                 trace_ctrl_rec(
                     nl,
                     dm,
+                    chains,
                     if pinned { bb } else { a },
                     parity,
                     depth + 1,
@@ -157,37 +169,46 @@ fn trace_ctrl_rec(
             let cb = eval_const_bit(nl, bb);
             match (ca, cb) {
                 (Some(true), Some(false)) => {
-                    trace_ctrl_rec(nl, dm, s, parity.map(|p| !p), depth + 1, max_hops, t);
+                    trace_ctrl_rec(
+                        nl,
+                        dm,
+                        chains,
+                        s,
+                        parity.map(|p| !p),
+                        depth + 1,
+                        max_hops,
+                        t,
+                    );
                     return;
                 }
                 (Some(false), Some(true)) => {
-                    trace_ctrl_rec(nl, dm, s, parity, depth + 1, max_hops, t);
+                    trace_ctrl_rec(nl, dm, chains, s, parity, depth + 1, max_hops, t);
                     return;
                 }
                 (Some(false), None)
                     if parity == Some(false)
                         && is_priority_tree(nl, bb, depth + 1, mux_cap, max_hops) =>
                 {
-                    trace_ctrl_rec(nl, dm, bb, parity, depth + 1, max_hops, t);
+                    trace_ctrl_rec(nl, dm, chains, bb, parity, depth + 1, max_hops, t);
                     return;
                 }
                 (None, Some(false))
                     if parity == Some(false)
                         && is_priority_tree(nl, a, depth + 1, mux_cap, max_hops) =>
                 {
-                    trace_ctrl_rec(nl, dm, a, parity, depth + 1, max_hops, t);
+                    trace_ctrl_rec(nl, dm, chains, a, parity, depth + 1, max_hops, t);
                     return;
                 }
                 _ if is_priority_tree(nl, a, depth + 1, mux_cap, max_hops)
                     && is_priority_tree(nl, bb, depth + 1, mux_cap, max_hops) =>
                 {
-                    trace_ctrl_rec(nl, dm, s, None, depth + 1, max_hops, t);
+                    trace_ctrl_rec(nl, dm, chains, s, None, depth + 1, max_hops, t);
                     for x in [a, bb] {
                         let (px, _, x_inc) = trace_buf_not(nl, x, max_hops);
                         if x_inc {
                             t.truncated = true;
                         } else if !px.is_const() {
-                            trace_ctrl_rec(nl, dm, x, None, depth + 1, max_hops, t);
+                            trace_ctrl_rec(nl, dm, chains, x, None, depth + 1, max_hops, t);
                         }
                     }
                     return;
@@ -195,6 +216,13 @@ fn trace_ctrl_rec(
                 _ => {}
             }
         }
+    }
+    // Glitch-free async-assert / sync-deassert bypass gate (`rst_n & rst_sync_q` / `rst | rst_sync_q`)
+    // where `rst_n` is a raw reset port and `rst_sync_q` is stage >= 2 of a valid reset synchronizer
+    // driven by that exact same port with assertion-OR polarity.
+    if let Some((chain_q, bypass_inv)) = match_reset_sync_bypass(nl, chains, b, max_hops) {
+        t.roots.push((chain_q, parity.map(|p| p ^ bypass_inv)));
+        return;
     }
     if t.comb.is_none() {
         t.comb = Some(cell.name.clone());
@@ -333,6 +361,31 @@ impl<'a> RdcCtx<'a> {
             in_progress: HashSet::new(),
             assert_memo: HashMap::new(),
         };
+        // Collect all root bits that actually drive at least one flop's async reset/set/clear pin.
+        // A 2-FF `d = 1'b1` chain whose output only feeds data/handshake logic (never an ARST pin)
+        // is a reset-release status flag, not a reset synchronizer, and must not trigger RDC-002 bypass.
+        let mut arst_driven_roots: HashSet<BitId> = HashSet::new();
+        for &cid in &nl.flop_cells {
+            let Some(ref ff) = nl.cell(cid).ff_info else {
+                continue;
+            };
+            let bits = ff.d_bits.len().min(ff.q_bits.len()).max(1);
+            for pos in 0..bits {
+                for c in async_controls(nl, cid, pos) {
+                    let t = trace_ctrl(
+                        nl,
+                        &setup.domain_map,
+                        &setup.reset_tree.reset_sync_chains,
+                        c.net,
+                        max_cone_depth,
+                    );
+                    for (r, _) in t.roots {
+                        arst_driven_roots.insert(r);
+                    }
+                }
+            }
+        }
+
         for chain in &setup.reset_tree.reset_sync_chains {
             if chain.deassert_stuck {
                 continue;
@@ -348,6 +401,7 @@ impl<'a> RdcCtx<'a> {
                 .stages
                 .last()
                 .and_then(|&cid| single_flop_domain(setup, cid).map(|(d, _)| d));
+            let mut drives_async_ctrl = arst_driven_roots.contains(&chain.output_bit);
             if let Some(d) = tail_dom {
                 for &(scid, spos) in chain.stage_bits.iter().skip(1) {
                     if let Some(q) = nl
@@ -357,15 +411,28 @@ impl<'a> RdcCtx<'a> {
                         .and_then(|f| f.q_bits.get(spos as usize))
                         .copied()
                     {
+                        if arst_driven_roots.contains(&q) {
+                            drives_async_ctrl = true;
+                        }
                         ctx.chain_tail_dom.insert(q, d);
                     }
                 }
                 ctx.chain_tail_dom.insert(chain.output_bit, d);
             }
-            if matches!(
-                nl.driver_of(chain.raw_reset_bit),
-                Some(BitDriver::Port { .. })
-            ) {
+            let port_sync_released_for_dom = tail_dom.is_some_and(|d| {
+                setup
+                    .domain_map
+                    .declared_resets
+                    .get(&chain.raw_reset_bit)
+                    .is_some_and(|decl| decl.sync_release && decl.expected_domain == Some(d))
+            });
+            if drives_async_ctrl
+                && !port_sync_released_for_dom
+                && matches!(
+                    nl.driver_of(chain.raw_reset_bit),
+                    Some(BitDriver::Port { .. })
+                )
+            {
                 let e = ctx.bypass_ports.entry(chain.raw_reset_bit).or_default();
                 if let Some(d) = tail_dom {
                     e.insert(d);
@@ -406,7 +473,13 @@ impl<'a> RdcCtx<'a> {
         }
         let dm = &self.setup.domain_map;
         for c in async_controls(nl, pcid, ppos) {
-            let t = trace_ctrl(nl, dm, c.net, self.max_cone_depth);
+            let t = trace_ctrl(
+                nl,
+                dm,
+                &self.setup.reset_tree.reset_sync_chains,
+                c.net,
+                self.max_cone_depth,
+            );
             if t.truncated {
                 self.truncated_cones += 1;
                 return Release::Unknown;
@@ -474,7 +547,13 @@ impl<'a> RdcCtx<'a> {
         let nl = self.nl;
         if let Some((cid, pos)) = flop_bit_of(nl, q) {
             for c in async_controls(nl, cid, pos) {
-                let t = trace_ctrl(nl, &self.setup.domain_map, c.net, self.max_cone_depth);
+                let t = trace_ctrl(
+                    nl,
+                    &self.setup.domain_map,
+                    &self.setup.reset_tree.reset_sync_chains,
+                    c.net,
+                    self.max_cone_depth,
+                );
                 truncated |= t.truncated;
                 let mut roots: Vec<BitId> = t.roots.iter().map(|r| r.0).collect();
                 roots.extend(t.comb_leaves.iter().copied());
@@ -657,7 +736,13 @@ pub fn evaluate_rdc_rules(
                 if ctx.chain_stage_pins.contains(&(cid, pos as u32, c.pin)) {
                     continue;
                 }
-                let t = trace_ctrl(nl, dm, c.net, opts.max_cone_depth);
+                let t = trace_ctrl(
+                    nl,
+                    dm,
+                    &setup.reset_tree.reset_sync_chains,
+                    c.net,
+                    opts.max_cone_depth,
+                );
                 if t.truncated {
                     truncated_cones += 1;
                 }
@@ -758,10 +843,18 @@ pub fn evaluate_rdc_rules(
                                         &mut findings,
                                     );
                                 } else if let Some(d) = dst_dom {
-                                    unsynced_groups
-                                        .entry((p, d))
-                                        .or_default()
-                                        .push((cid, pos, c.pin, cell.src.clone()));
+                                    let native_sync_released = dm
+                                        .declared_resets
+                                        .get(&p)
+                                        .is_some_and(|decl| {
+                                            decl.sync_release && decl.expected_domain == Some(d)
+                                        });
+                                    if !native_sync_released {
+                                        unsynced_groups
+                                            .entry((p, d))
+                                            .or_default()
+                                            .push((cid, pos, c.pin, cell.src.clone()));
+                                    }
                                 }
                             }
                         }
@@ -871,12 +964,12 @@ pub fn evaluate_rdc_rules(
         if group_roots.is_empty() {
             continue;
         }
-        let partial_or_foreign = group_roots.len() > 1
-            || group_roots.iter().any(|&r| match ctx.release(r) {
-                Release::Synced(rd) => dm.relation(rd, dst_d) == ClockRelation::Asynchronous,
-                Release::Unsynced(_) => true,
-                _ => false,
-            });
+        let foreign_or_unsynced = group_roots.iter().any(|&r| match ctx.release(r) {
+            Release::Synced(rd) => dm.relation(rd, dst_d) == ClockRelation::Asynchronous,
+            Release::Unsynced(_) => true,
+            _ => false,
+        });
+        let partial_or_foreign = group_roots.len() > 1 || foreign_or_unsynced;
         let bits_to_check = ff.d_bits.len().min(ff.q_bits.len());
         for pos in 0..bits_to_check {
             if ctx.chain_stage_bits.contains(&(cid, pos as u32)) {
@@ -891,13 +984,78 @@ pub fn evaluate_rdc_rules(
             {
                 continue;
             }
-            let seeds: Vec<BitId> = if !dst_set.is_empty() || partial_or_foreign {
+            let seeds: Vec<BitId> = if !dst_set.is_empty() || foreign_or_unsynced {
                 let mut s = vec![ff.d_bits[pos]];
                 s.extend(ff.en_bit.into_iter().filter(|b| !b.is_const()));
                 s.extend(ff.sync_rst_bit.into_iter().filter(|b| !b.is_const()));
                 s
             } else {
-                crate::structural::sync_detect::peel_hold_mux(nl, cid, pos).data_bits
+                let hold = crate::structural::sync_detect::peel_hold_mux(nl, cid, pos);
+                if hold.is_enabled && !hold.enable_bits.is_empty() {
+                    // An unreset storage/FIFO-array element whose write enable is gated by
+                    // control logic reset by EVERY untimed reset root active in this clock group
+                    // (e.g. `if (wr_en) mem[wptr] <= d`, including combined-reset domains) is
+                    // standard ASIC/FPGA RAM style and is not a free-running RDC-001 crossing.
+                    let mut en_reset_gated = false;
+                    for &eb in &hold.enable_bits {
+                        if eb.is_const() {
+                            continue;
+                        }
+                        let (_, en_eps) = rdc_seed_cache.entry(eb).or_insert_with(|| {
+                            let trace = trace_backward_cone_with_tracker(
+                                nl,
+                                eb,
+                                ConeLimits {
+                                    max_depth: opts.max_cone_depth,
+                                    max_visited_bits: opts.max_cone_bits,
+                                },
+                                &mut tracker,
+                            );
+                            let eps = trace
+                                .endpoints
+                                .into_iter()
+                                .filter_map(|ep| {
+                                    let EndpointKind::SequentialCell { cell_id: src_cid } = ep.kind
+                                    else {
+                                        return None;
+                                    };
+                                    if !nl.cell(src_cid).kind.is_flop() {
+                                        return None;
+                                    }
+                                    let (src_d, _) = single_flop_domain(setup, src_cid)?;
+                                    if flop_bit_of(nl, ep.bit).map(|(c, _)| c) != Some(src_cid) {
+                                        return None;
+                                    }
+                                    Some((src_cid, src_d, ep.bit))
+                                })
+                                .collect();
+                            (trace.truncated, eps)
+                        });
+                        for &(_, src_d, src_bit) in en_eps.iter() {
+                            if dm.relation(src_d, dst_d) == ClockRelation::Synchronous {
+                                let (en_set, _) = ctx.assert_set(src_bit);
+                                if group_roots.iter().all(|r| en_set.contains(r)) {
+                                    en_reset_gated = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if en_reset_gated {
+                            break;
+                        }
+                    }
+                    if en_reset_gated {
+                        continue;
+                    }
+                }
+                if partial_or_foreign {
+                    let mut s = vec![ff.d_bits[pos]];
+                    s.extend(ff.en_bit.into_iter().filter(|b| !b.is_const()));
+                    s.extend(ff.sync_rst_bit.into_iter().filter(|b| !b.is_const()));
+                    s
+                } else {
+                    hold.data_bits
+                }
             };
             for seed in seeds {
                 if seed.is_const() {

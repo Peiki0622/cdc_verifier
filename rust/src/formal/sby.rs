@@ -579,7 +579,12 @@ fn render_sby_file(solver: &str, bmc_depth: usize, prove_depth: usize) -> String
 
 /// Shared formal-safe bit-level lowering (`memory_map -formal` + `setundef -undriven -anyseq`
 /// prior to optimization) used identically by `env_cov` and `pdr` for quiescent Gray checks.
-fn render_quiescent_pdr_sby(solver: &str, env_depth: usize, replay_depth: usize) -> String {
+fn render_quiescent_pdr_sby(
+    solver: &str,
+    env_depth: usize,
+    bmc_depth: usize,
+    replay_depth: usize,
+) -> String {
     const BIT_LOWERING: [&str; 6] = [
         "memory_map -formal",
         "setundef -undriven -anyseq",
@@ -599,22 +604,25 @@ fn render_quiescent_pdr_sby(solver: &str, env_depth: usize, replay_depth: usize)
         }
     }
     format!(
-        "[tasks]\nenv_cov\npdr\nreplay\n\n\
+        "[tasks]\nenv_cov\npdr\nbmc\nreplay\n\n\
          [options]\nmulticlock on\n\
          env_cov: mode cover\nenv_cov: depth {env_depth}\nenv_cov: vcd off\n\
          pdr: mode prove\n\
+         bmc: mode bmc\nbmc: depth {bmc_depth}\n\
          replay: mode bmc\nreplay: depth {replay_depth}\n\n\
-         [engines]\nenv_cov: smtbmc {solver}\npdr: abc pdr\nreplay: smtbmc {solver}\n\n\
+         [engines]\nenv_cov: smtbmc {solver}\npdr: abc pdr\nbmc: smtbmc {solver}\nreplay: smtbmc {solver}\n\n\
          [script]\n\
          read_json dut_probed.json\n\
          env_cov: read -formal -sv harness_env.sv\n\
          pdr: read -formal -sv harness.sv\n\
+         bmc: read -formal -sv harness.sv\n\
          replay: read -formal -sv harness.sv\n\
          {fe}\n\
          {lowering}\n\
          [files]\ndut_probed.json\n\
          env_cov: harness_env.sv\n\
          pdr: harness.sv\n\
+         bmc: harness.sv\n\
          replay: harness.sv\n"
     )
 }
@@ -664,6 +672,7 @@ fn run_quiescent_gray_pdr(
     bmc_depth: usize,
     timeout_sec: u64,
     deadline: Instant,
+    bmc_already_passed: bool,
 ) -> Result<(FormalOutcome, Option<PathBuf>, usize, String), String> {
     if Instant::now() >= deadline {
         return Ok((
@@ -683,7 +692,7 @@ fn run_quiescent_gray_pdr(
         probed_json,
         harness_sv,
         "pdr.sby",
-        &render_quiescent_pdr_sby(solver.name, bmc_depth.max(16), replay_depth),
+        &render_quiescent_pdr_sby(solver.name, bmc_depth.max(16), bmc_depth, replay_depth),
     )?;
     let env_path = work_dir.join("harness_env.sv");
     fs::write(&env_path, render_env_cover_harness(harness_sv))
@@ -709,7 +718,7 @@ fn run_quiescent_gray_pdr(
         SbyStatus::Timeout => Ok((FormalOutcome::Timeout, None, 0, env_cov.log_tail)),
         SbyStatus::Error => Ok((FormalOutcome::ToolError, None, 0, env_cov.log_tail)),
         SbyStatus::Pass if env_cov.cover_hits > 0 => {
-            let Some(pdr_to) = task_timeout(timeout_sec.max(5), deadline) else {
+            let Some(pdr_to) = task_timeout(timeout_sec.clamp(5, 15), deadline) else {
                 return Ok((
                     FormalOutcome::Timeout,
                     None,
@@ -759,7 +768,33 @@ fn run_quiescent_gray_pdr(
                         )),
                     }
                 }
-                SbyStatus::Timeout => Ok((FormalOutcome::Timeout, None, 0, pdr.log_tail)),
+                SbyStatus::Timeout => {
+                    if bmc_already_passed {
+                        Ok((FormalOutcome::BoundedPass, None, 0, pdr.log_tail))
+                    } else if let Some(bmc_to) = task_timeout(timeout_sec.max(5), deadline) {
+                        // PDR timed out on unbounded induction; run bounded SMT BMC at `bmc_depth`
+                        // so deep/wide quiescent Gray counters fall back cleanly to BoundedPass/CEX.
+                        let rep = run_sby_task(
+                            sby_bin,
+                            solver.bin.as_deref(),
+                            work_dir,
+                            "pdr.sby",
+                            "bmc",
+                            bmc_to,
+                        );
+                        match rep.status {
+                            SbyStatus::Pass => Ok((FormalOutcome::BoundedPass, None, 0, rep.log_tail)),
+                            SbyStatus::Fail => {
+                                Ok((FormalOutcome::Counterexample, rep.vcd, 0, rep.log_tail))
+                            }
+                            SbyStatus::Timeout => Ok((FormalOutcome::Timeout, None, 0, rep.log_tail)),
+                            SbyStatus::Error => Ok((FormalOutcome::ToolError, None, 0, rep.log_tail)),
+                            SbyStatus::Unknown => Ok((FormalOutcome::Unknown, None, 0, rep.log_tail)),
+                        }
+                    } else {
+                        Ok((FormalOutcome::Timeout, None, 0, pdr.log_tail))
+                    }
+                }
                 SbyStatus::Error => Ok((FormalOutcome::ToolError, None, 0, pdr.log_tail)),
                 SbyStatus::Unknown => Ok((FormalOutcome::Unknown, None, 0, pdr.log_tail)),
             }
@@ -831,6 +866,7 @@ fn run_single_attempt(
                 bmc_depth,
                 timeout_sec,
                 deadline,
+                true,
             );
         }
         let outcome = classify(&bmc, None, Some(&cover));
@@ -847,7 +883,9 @@ fn run_single_attempt(
             p_to,
         )
     }) {
+        Ok(Some(p)) if p.status == SbyStatus::Timeout => None,
         Ok(p) => p,
+        Err(FormalOutcome::Timeout) => None,
         Err(outcome) => {
             return Ok((
                 outcome,
@@ -1499,6 +1537,7 @@ impl BatchSolver<'_> {
                     bmc_depth,
                     opts.timeout_sec,
                     deadline,
+                    false,
                 )
             } else {
                 run_single_attempt(

@@ -680,6 +680,65 @@ fn verify_memory_cell_words(
     })
 }
 
+fn scan_fifo_storage_from_seeds(
+    nl: &Netlist,
+    setup: &SetupResult,
+    w_dom: DomainId,
+    seeds: &[BitId],
+    w_ptr_flops: &HashSet<CellId>,
+) -> Option<u64> {
+    let mut queue: VecDeque<BitId> = seeds.iter().copied().filter(|b| !b.is_const()).collect();
+    let mut seen: HashSet<BitId> = queue.iter().copied().collect();
+    let mut mem_caps: Vec<u64> = Vec::new();
+    let mut coupled_flops: HashSet<CellId> = HashSet::new();
+    let mut coupled_qbits: HashSet<BitId> = HashSet::new();
+
+    while let Some(cur) = queue.pop_front() {
+        let Some(BitDriver::CellOut { cell_id, .. }) = nl.driver_of(cur) else {
+            continue;
+        };
+        let c = nl.cell(cell_id);
+        if c.kind.is_memory() {
+            if let Some(cap) = verify_memory_cell_words(nl, setup, w_dom, cell_id, w_ptr_flops) {
+                mem_caps.push(cap);
+            }
+        } else if c.kind.is_flop() {
+            if !w_ptr_flops.contains(&cell_id)
+                && single_flop_domain(setup, cell_id).is_some_and(|(d, _)| d == w_dom)
+            {
+                let fin: Vec<BitId> = c
+                    .inputs
+                    .iter()
+                    .flat_map(|(_, bs)| bs.iter().copied())
+                    .filter(|b| !b.is_const())
+                    .collect();
+                if !local_domain_flops(nl, setup, w_dom, &fin, 0).is_disjoint(w_ptr_flops) {
+                    coupled_flops.insert(cell_id);
+                    coupled_qbits.insert(cur);
+                }
+            }
+        } else if c.kind.is_combinational() && seen.len() < 8192 {
+            for (_, ins) in &c.inputs {
+                for &ib in ins {
+                    if !ib.is_const() && seen.insert(ib) {
+                        queue.push_back(ib);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(min_mem) = mem_caps.into_iter().min() {
+        return Some(min_mem);
+    }
+    if coupled_flops.len() >= 2 {
+        return Some(coupled_flops.len() as u64);
+    }
+    if coupled_flops.len() == 1 && coupled_qbits.len() >= 2 {
+        return Some(coupled_qbits.len() as u64);
+    }
+    None
+}
+
 fn verify_fifo_storage_words_for_crossing(
     nl: &Netlist,
     setup: &SetupResult,
@@ -693,62 +752,28 @@ fn verify_fifo_storage_words_for_crossing(
     }
     let ff = dst.ff_info.as_ref()?;
     let width = ff.d_bits.len().min(ff.q_bits.len());
+    let mut ctrl_seeds: Vec<BitId> = Vec::new();
+    if let Some(en) = ff.en_bit {
+        ctrl_seeds.push(en);
+    }
+    if let Some(srst) = ff.sync_rst_bit {
+        ctrl_seeds.push(srst);
+    }
     for bit_pos in 0..width {
         let hold = peel_hold_mux(nl, dst_cid, bit_pos);
-        let mut queue: VecDeque<BitId> = hold
-            .data_bits
-            .iter()
-            .copied()
-            .filter(|b| !b.is_const())
-            .collect();
-        let mut seen: HashSet<BitId> = queue.iter().copied().collect();
-        let mut mem_caps: Vec<u64> = Vec::new();
-        let mut coupled_flops: HashSet<CellId> = HashSet::new();
-        let mut coupled_qbits: HashSet<BitId> = HashSet::new();
-
-        while let Some(cur) = queue.pop_front() {
-            let Some(BitDriver::CellOut { cell_id, .. }) = nl.driver_of(cur) else {
-                continue;
-            };
-            let c = nl.cell(cell_id);
-            if c.kind.is_memory() {
-                if let Some(cap) = verify_memory_cell_words(nl, setup, w_dom, cell_id, w_ptr_flops)
-                {
-                    mem_caps.push(cap);
-                }
-            } else if c.kind.is_flop() {
-                if !w_ptr_flops.contains(&cell_id)
-                    && single_flop_domain(setup, cell_id).is_some_and(|(d, _)| d == w_dom)
-                {
-                    let fin: Vec<BitId> = c
-                        .inputs
-                        .iter()
-                        .flat_map(|(_, bs)| bs.iter().copied())
-                        .filter(|b| !b.is_const())
-                        .collect();
-                    if !local_domain_flops(nl, setup, w_dom, &fin, 0).is_disjoint(w_ptr_flops) {
-                        coupled_flops.insert(cell_id);
-                        coupled_qbits.insert(cur);
-                    }
-                }
-            } else if c.kind.is_combinational() && seen.len() < 2048 {
-                for (_, ins) in &c.inputs {
-                    for &ib in ins {
-                        if !ib.is_const() && seen.insert(ib) {
-                            queue.push_back(ib);
-                        }
-                    }
-                }
-            }
+        if let Some(cap) =
+            scan_fifo_storage_from_seeds(nl, setup, w_dom, &hold.data_bits, w_ptr_flops)
+        {
+            return Some(cap);
         }
-        if let Some(min_mem) = mem_caps.into_iter().min() {
-            return Some(min_mem);
-        }
-        if coupled_flops.len() >= 2 {
-            return Some(coupled_flops.len() as u64);
-        }
-        if coupled_flops.len() == 1 && coupled_qbits.len() >= 2 {
-            return Some(coupled_qbits.len() as u64);
+        ctrl_seeds.extend(hold.enable_bits.iter().copied());
+    }
+    // 1-bit / narrow event FIFOs often feed the destination counter/FSM enable or select
+    // cone (`if (rd_data) cnt <= cnt + 1`) rather than its data cone.
+    if !ctrl_seeds.is_empty() {
+        if let Some(cap) = scan_fifo_storage_from_seeds(nl, setup, w_dom, &ctrl_seeds, w_ptr_flops)
+        {
+            return Some(cap);
         }
     }
     None
@@ -859,6 +884,36 @@ fn gen_fifo(
                 )
             })
             .min();
+        // If `w_bus` has no backing storage of its own in `w_dom -> r_dom`, check whether
+        // `(r_bus, w_bus)` is a verified FIFO in the reverse direction `r_dom -> w_dom`.
+        // That occurs when a reverse FIFO's read pointer (`resp_rgray`) also appears in the
+        // enable cone of an unrelated forward crossing (e.g. `exec_fire = !cmd_empty && !resp_full`):
+        // `w_bus` is purely the reverse FIFO's read pointer, not a separate FIFO write pointer.
+        if storage_words.is_none() {
+            let r_srcs: Vec<BitId> = r_bus.src_bit_ids.iter().map(|&x| BitId(x)).collect();
+            let r_ptr_flops = local_domain_flops(nl, setup, r_dom, &r_srcs, 1);
+            let rev_has_storage = plan
+                .payload_crossings
+                .iter()
+                .filter(|cand| {
+                    cand.src_domain == r_bus.src_domain
+                        && cand.dst_domain == r_bus.dst_domain
+                        && cand.qualifier_sources.contains(&r_bus.bus_id)
+                })
+                .any(|cand| {
+                    verify_fifo_storage_words_for_crossing(
+                        nl,
+                        setup,
+                        r_dom,
+                        CellId(cand.dst_cell_id),
+                        &r_ptr_flops,
+                    )
+                    .is_some()
+                });
+            if rev_has_storage {
+                continue;
+            }
+        }
         if storage_words.is_some() {
             fifo_w_buses.insert(w_bus.bus_id.clone());
         }
