@@ -1075,3 +1075,161 @@ endmodule
         "unrelated-unit wr_batch_gray vs rd_record_gray must not be paired as OBL-FIFO: {obls:?}"
     );
 }
+
+#[test]
+fn johnson_code_non_pow2_fifo_proves_bounded_pass_and_catches_overflow_cex() {
+    use cdc_verifier::formal::obligations::{generate_obligations, ObligationOptions};
+    use cdc_verifier::formal::{run_formal, ObligationSpec};
+    let _guard = FORMAL_POOL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let sdc = SdcConstraints::parse(
+        "create_clock -name core_clk -period 10.0 [get_ports core_clk]\n\
+         create_clock -name tx_clk -period 13.0 [get_ports tx_clk]\n\
+         set_clock_groups -asynchronous -group {core_clk} -group {tx_clk}\n\
+         set_input_delay -clock core_clk 1.0 [get_ports {core_rst_n wr_valid wr_data*}]\n\
+         set_input_delay -clock tx_clk 1.0 [get_ports {tx_rst_n pop}]\n\
+         set_output_delay -clock core_clk 1.0 [get_ports wr_ready]\n\
+         set_output_delay -clock tx_clk 1.0 [get_ports {rd_valid rd_data*}]\n",
+    )
+    .unwrap();
+
+    let mk_sv = |ready_rhs: &str| {
+        format!(
+            r#"
+module johnson6_fifo (
+    input  logic       core_clk,
+    input  logic       core_rst_n,
+    input  logic       wr_valid,
+    input  logic [7:0] wr_data,
+    output logic       wr_ready,
+    input  logic       tx_clk,
+    input  logic       tx_rst_n,
+    input  logic       pop,
+    output logic       rd_valid,
+    output logic [7:0] rd_data
+);
+    localparam integer DEPTH = 6;
+    (* nomem2reg *) logic [7:0] mem [0:DEPTH-1];
+    logic [DEPTH-1:0] wr_gray, rd_gray, wr_s1, wr_s2, rd_s1, rd_s2;
+    logic [DEPTH-1:0] wr_sel, rd_sel;
+    wire push = wr_valid && wr_ready;
+    wire [DEPTH-1:0] wr_next = push ? {{wr_gray[DEPTH-2:0], ~wr_gray[DEPTH-1]}} : wr_gray;
+    always_ff @(posedge core_clk or negedge core_rst_n) begin
+        if (!core_rst_n) begin
+            wr_gray <= '0; wr_sel <= 6'd1; wr_ready <= 1'b0; rd_s1 <= '0; rd_s2 <= '0;
+        end else begin
+            rd_s1 <= rd_gray; rd_s2 <= rd_s1;
+            wr_gray <= wr_next;
+            wr_ready <= {ready_rhs};
+            if (push) wr_sel <= {{wr_sel[DEPTH-2:0], wr_sel[DEPTH-1]}};
+        end
+    end
+    wire do_pop = pop && (rd_gray != wr_s2);
+    wire [DEPTH-1:0] rd_next = do_pop ? {{rd_gray[DEPTH-2:0], ~rd_gray[DEPTH-1]}} : rd_gray;
+    wire [7:0] slot_or [0:DEPTH];
+    assign slot_or[0] = 8'd0;
+    genvar s;
+    generate
+        for (s = 0; s < DEPTH; s = s + 1) begin : g_slot
+            always_ff @(posedge core_clk) begin
+                if (push && wr_sel[s]) mem[s] <= wr_data;
+            end
+            assign slot_or[s+1] = slot_or[s] | (mem[s] & {{8{{rd_sel[s]}}}});
+        end
+    endgenerate
+    always_ff @(posedge tx_clk or negedge tx_rst_n) begin
+        if (!tx_rst_n) begin
+            rd_gray <= '0; rd_sel <= 6'd1; rd_valid <= 1'b0; rd_data <= 8'd0;
+            wr_s1 <= '0; wr_s2 <= '0;
+        end else begin
+            wr_s1 <= wr_gray; wr_s2 <= wr_s1;
+            rd_gray <= rd_next;
+            rd_valid <= do_pop;
+            if (do_pop) begin
+                rd_data <= slot_or[DEPTH];
+                rd_sel  <= {{rd_sel[DEPTH-2:0], rd_sel[DEPTH-1]}};
+            end
+        end
+    end
+endmodule
+"#
+        )
+    };
+
+    for (label, ready_rhs, want_cex) in [
+        ("clean_johnson6", "wr_next != ~rd_s2", false),
+        ("overflow_bug_johnson6", "wr_gray != ~rd_s2", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sv_path = tmp.path().join("johnson6_fifo.sv");
+        fs::write(&sv_path, mk_sv(ready_rhs)).unwrap();
+        let out = run_lint(
+            &LintRequest {
+                top: Some("johnson6_fifo".into()),
+                rtl_files: vec![sv_path],
+                sdc: Some(sdc.clone()),
+                profile: RunProfile::Benchmark,
+                ..LintRequest::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        let obls = generate_obligations(
+            &out.netlist,
+            &out.setup,
+            &out.plan,
+            ObligationOptions::default(),
+        );
+        let fifo_obl = obls
+            .iter()
+            .find(|o| o.kind == ObligationKind::Fifo)
+            .expect("expected OBL-FIFO obligation");
+        match &fifo_obl.spec {
+            ObligationSpec::Fifo {
+                max_occupancy,
+                johnson,
+                ..
+            } => {
+                assert!(*johnson, "{label}: expected johnson=true");
+                assert_eq!(max_occupancy, &Some(6), "{label}: expected 6-slot capacity");
+            }
+            other => panic!("unexpected spec: {other:?}"),
+        }
+        let sum = run_formal(
+            &out.netlist,
+            &out.setup,
+            &out.plan,
+            &FormalRunOptions {
+                filter_kind: Some(ObligationKind::Fifo),
+                bmc_depth: 26,
+                max_workers: 1,
+                timeout_sec: 30,
+                total_budget_sec: 60,
+                ..FormalRunOptions::default()
+            },
+        );
+        assert_eq!(sum.results.len(), 1, "{label}: {sum:?}");
+        if want_cex {
+            assert_eq!(
+                sum.results[0].outcome,
+                FormalOutcome::Counterexample,
+                "{label}: buggy Johnson FIFO must produce CEX: {:?}",
+                sum.results[0]
+            );
+        } else {
+            assert!(
+                matches!(
+                    sum.results[0].outcome,
+                    FormalOutcome::Proven | FormalOutcome::BoundedPass
+                ),
+                "{label}: clean 6-slot Johnson FIFO must pass formal: {:?}",
+                sum.results[0]
+            );
+            assert!(
+                sum.results[0].cover_hits > 0,
+                "{label}: expected non-vacuous cover hit"
+            );
+        }
+    }
+}

@@ -603,7 +603,140 @@ fn verify_memory_cell_words(
         .filter(|&w| w > 0)?;
 
     let mut matched_wr = false;
-    let mut max_addr_span = 0u64;
+    let mut max_dyn_span = 0u64;
+    let mut const_addrs: HashSet<u64> = HashSet::new();
+    let mut wide_slots_per_word = 1u64;
+    let detect_wide_packed_slots = |en_chunk: &[BitId], data_chunk: &[BitId]| -> u64 {
+        if en_chunk.len() < 2 || en_chunk.len() != data_chunk.len() {
+            return 1;
+        }
+        let mut groups: std::collections::BTreeMap<BitId, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for (i, &eb) in en_chunk.iter().enumerate() {
+            let pe = peel_buf_only(nl, eb);
+            if pe.const_bool() == Some(false) {
+                continue;
+            }
+            let key = match nl.driver_of(pe) {
+                Some(BitDriver::CellOut {
+                    cell_id, bit_pos, ..
+                }) => {
+                    let c = nl.cell(cell_id);
+                    if c.kind == CellKind::Mux {
+                        let pos = bit_pos as usize;
+                        let a_zero = c
+                            .input_bits("A")
+                            .and_then(|v| v.get(pos))
+                            .is_some_and(|b| b.const_bool() == Some(false));
+                        let b_one = c
+                            .input_bits("B")
+                            .and_then(|v| v.get(pos))
+                            .is_some_and(|b| b.const_bool() == Some(true));
+                        if a_zero && b_one {
+                            c.input_bits("S")
+                                .and_then(|s| s.first())
+                                .map(|&s| peel_buf_only(nl, s))
+                                .unwrap_or(pe)
+                        } else {
+                            pe
+                        }
+                    } else {
+                        pe
+                    }
+                }
+                _ => pe,
+            };
+            groups.entry(key).or_default().push(i);
+        }
+        if groups.len() < 2 {
+            return 1;
+        }
+        let mut iter = groups.values();
+        let first = iter.next().unwrap();
+        let slot_w = first.len();
+        if slot_w == 0 {
+            return 1;
+        }
+        let peel_wr_data = |mut b: BitId| -> BitId {
+            for _ in 0..4 {
+                b = peel_buf_only(nl, b);
+                let Some(BitDriver::CellOut {
+                    cell_id, bit_pos, ..
+                }) = nl.driver_of(b)
+                else {
+                    break;
+                };
+                let c = nl.cell(cell_id);
+                if c.kind == CellKind::Mux {
+                    let pos = bit_pos as usize;
+                    let a = c.input_bits("A").and_then(|v| v.get(pos)).copied();
+                    let bb = c.input_bits("B").and_then(|v| v.get(pos)).copied();
+                    match (a, bb) {
+                        (Some(av), Some(bv)) if av == BitId::CONST_X && bv != BitId::CONST_X => {
+                            b = bv;
+                            continue;
+                        }
+                        (Some(av), Some(bv)) if bv == BitId::CONST_X && av != BitId::CONST_X => {
+                            b = av;
+                            continue;
+                        }
+                        _ => break,
+                    }
+                }
+                break;
+            }
+            peel_buf_only(nl, b)
+        };
+        let first_data: Vec<BitId> = first
+            .iter()
+            .map(|&idx| peel_wr_data(data_chunk[idx]))
+            .collect();
+        for idxs in iter {
+            if idxs.len() != slot_w {
+                return 1;
+            }
+            let same_data = idxs
+                .iter()
+                .zip(first_data.iter())
+                .all(|(&idx, &d0)| peel_wr_data(data_chunk[idx]) == d0);
+            if !same_data {
+                return 1;
+            }
+        }
+        groups.len() as u64
+    };
+    let record_addr_chunk = |chunk: &[BitId],
+                             en_chunk: Option<&[BitId]>,
+                             max_dyn: &mut u64,
+                             consts: &mut HashSet<u64>| {
+        if let Some(en) = en_chunk {
+            if !en.is_empty() && en.iter().all(|b| b.const_bool() == Some(false)) {
+                return;
+            }
+        }
+        let active = chunk.iter().filter(|b| !b.is_const()).count();
+        if active == 0 && !chunk.is_empty() && chunk.len() <= 64 {
+            let mut val = 0u64;
+            let mut all_01 = true;
+            for (i, &b) in chunk.iter().enumerate() {
+                match b.const_bool() {
+                    Some(true) => val |= 1u64 << i,
+                    Some(false) => {}
+                    None => all_01 = false,
+                }
+            }
+            if all_01 {
+                consts.insert(val);
+                return;
+            }
+        }
+        let span = if active < 64 {
+            1u64 << active
+        } else {
+            u64::MAX
+        };
+        *max_dyn = (*max_dyn).max(span);
+    };
     for &peer_cid in &nl.mem_cells {
         let pc = nl.cell(peer_cid);
         let Some(ref pmi) = pc.mem_info else {
@@ -630,15 +763,18 @@ fn verify_memory_cell_words(
                 }
                 matched_wr = true;
                 if let Some(addr) = pc.input_bits("ADDR") {
-                    let active = addr.iter().filter(|b| !b.is_const()).count();
-                    let span = if active < 64 {
-                        1u64 << active
-                    } else {
-                        u64::MAX
-                    };
-                    max_addr_span = max_addr_span.max(span);
+                    record_addr_chunk(
+                        addr,
+                        pc.input_bits("EN"),
+                        &mut max_dyn_span,
+                        &mut const_addrs,
+                    );
                 } else {
-                    max_addr_span = u64::MAX;
+                    max_dyn_span = u64::MAX;
+                }
+                if let (Some(en), Some(data)) = (pc.input_bits("EN"), pc.input_bits("DATA")) {
+                    wide_slots_per_word =
+                        wide_slots_per_word.max(detect_wide_packed_slots(en, data));
                 }
             }
             CellKind::MemV2 => {
@@ -654,17 +790,36 @@ fn verify_memory_cell_words(
                 }
                 matched_wr = true;
                 if let (Some(wr_addr), true) = (pc.input_bits("WR_ADDR"), abits > 0) {
-                    for chunk in wr_addr.chunks(abits) {
-                        let active = chunk.iter().filter(|b| !b.is_const()).count();
-                        let span = if active < 64 {
-                            1u64 << active
-                        } else {
-                            u64::MAX
-                        };
-                        max_addr_span = max_addr_span.max(span);
+                    let wr_en = pc.input_bits("WR_EN");
+                    let wr_data = pc.input_bits("WR_DATA");
+                    let width = pc
+                        .parameters
+                        .get("WIDTH")
+                        .and_then(|v| crate::ir::netlist::parse_yosys_bitstring_u64(v))
+                        .unwrap_or(0) as usize;
+                    for (port_i, chunk) in wr_addr.chunks(abits).enumerate() {
+                        let en_chunk = wr_en.and_then(|bits| {
+                            if width > 0 {
+                                bits.get(port_i * width..(port_i + 1) * width)
+                            } else {
+                                None
+                            }
+                        });
+                        let data_chunk = wr_data.and_then(|bits| {
+                            if width > 0 {
+                                bits.get(port_i * width..(port_i + 1) * width)
+                            } else {
+                                None
+                            }
+                        });
+                        record_addr_chunk(chunk, en_chunk, &mut max_dyn_span, &mut const_addrs);
+                        if let (Some(ec), Some(dc)) = (en_chunk, data_chunk) {
+                            wide_slots_per_word =
+                                wide_slots_per_word.max(detect_wide_packed_slots(ec, dc));
+                        }
                     }
                 } else {
-                    max_addr_span = u64::MAX;
+                    max_dyn_span = u64::MAX;
                 }
             }
             _ => {}
@@ -673,11 +828,13 @@ fn verify_memory_cell_words(
     if !matched_wr {
         return None;
     }
-    Some(if max_addr_span > 0 {
+    let max_addr_span = max_dyn_span.max(const_addrs.len() as u64);
+    let phys_words = if max_addr_span > 0 {
         decl_words.min(max_addr_span)
     } else {
         decl_words
-    })
+    };
+    Some(phys_words.saturating_mul(wide_slots_per_word))
 }
 
 fn scan_fifo_storage_from_seeds(
@@ -1188,8 +1345,17 @@ fn gen_fifo(
         if storage_words.is_some() {
             fifo_w_buses.insert(w_bus.bus_id.clone());
         }
+        let (wgray_bits, rgray_bits, johnson) = match (
+            crate::structural::sync_detect::canonical_johnson_order(nl, &wgray_bits),
+            crate::structural::sync_detect::canonical_johnson_order(nl, &rgray_bits),
+        ) {
+            (Some(wj), Some(rj)) => (wj, rj, true),
+            _ => (wgray_bits, rgray_bits, false),
+        };
         let max_occupancy = storage_words.map(|words| {
-            if ptr_w > 64 {
+            if johnson {
+                words.min(ptr_w as u64)
+            } else if ptr_w > 64 {
                 words
             } else {
                 words.min(1u64 << (ptr_w - 1))
@@ -1200,6 +1366,7 @@ fn gen_fifo(
             wgray_bits,
             rgray_bits,
             max_occupancy,
+            johnson,
         };
         let (equiv_key, full_equiv_key) = unkeyed_pair(out.len());
 

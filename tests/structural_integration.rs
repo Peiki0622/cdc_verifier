@@ -6542,3 +6542,382 @@ endmodule
         p_good.reconvergences
     );
 }
+
+#[test]
+fn direct_gray_step_and_clear_reseed_pass_while_non_gray_epoch_fails() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {inc clr_a}]\n\
+               set_input_delay -clock clk_b 1.0 [get_ports {b_en}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {g_out*}]\n";
+
+    // Positive 1 (C2a): 3-bit combinational `gray_step()` gated by `$ne` comparator
+    // (causes Yosys `opt_dff` to slice into 3 per-bit `$adffe`s with `EN = en & q0` / `en & ~q0`).
+    let good_step_sv = r#"
+module direct_gray_step_ok (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       inc,
+    input  logic       clr_a,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       b_en,
+    output logic [2:0] g_out
+);
+    function automatic logic [2:0] gray_step(input logic [2:0] ptr);
+        gray_step = {ptr[0] ? ptr[2] : ptr[1],
+                     ptr[0] ? ~ptr[2] : ptr[1],
+                     ~(ptr[2] ^ ptr[1])};
+    endfunction
+    logic [2:0] tx_g, s1, s2, ack_g, a1, a2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            tx_g <= 3'd0; a1 <= 3'd0; a2 <= 3'd0;
+        end else begin
+            a1 <= ack_g; a2 <= a1;
+            if (inc && (tx_g == a2) && !clr_a)
+                tx_g <= gray_step(tx_g);
+        end
+    end
+    wire need_ack = (s2 != ack_g);
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            s1 <= 3'd0; s2 <= 3'd0; ack_g <= 3'd0;
+        end else begin
+            s1 <= tx_g; s2 <= s1;
+            if (need_ack && b_en)
+                ack_g <= gray_step(ack_g);
+        end
+    end
+    assign g_out = s2;
+endmodule
+"#;
+    let (p_step, _) = run_inline_structural("direct_gray_step_ok", good_step_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_step.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "direct combinational gray_step() must not emit CDC-004: {:?}",
+        p_step.hard_violations
+    );
+
+    // Positive 2 (C2b): Direct-Gray `gray ^ step_mask` with synchronous clear-to-{7'b0, ev_bit}.
+    let good_reseed_sv = r#"
+module direct_gray_reseed_ok (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       inc,
+    input  logic       clr_a,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       b_en,
+    output logic [7:0] g_out
+);
+    logic [7:0] gray_q, s1, s2;
+    logic odd_q;
+    wire [6:0] lowest_one = gray_q[6:0] & (~gray_q[6:0] + 7'd1);
+    wire [7:0] step_mask  = odd_q ? {lowest_one, 1'b0} : 8'd1;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            gray_q <= 8'd0;
+            odd_q  <= 1'b0;
+        end else if (clr_a) begin
+            gray_q <= {7'b0, inc};
+            odd_q  <= inc;
+        end else if (inc) begin
+            gray_q <= gray_q ^ step_mask;
+            odd_q  <= !odd_q || !(|gray_q[6:0]);
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin s1 <= 8'd0; s2 <= 8'd0; end
+        else          begin s1 <= gray_q; s2 <= s1; end
+    end
+    assign g_out = b_en ? s2 : 8'd0;
+endmodule
+"#;
+    let (p_reseed, _) = run_inline_structural("direct_gray_reseed_ok", good_reseed_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_reseed.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "direct-Gray counter with clear-to-{{0,1}} arm must not emit CDC-004: {:?}",
+        p_reseed.hard_violations
+    );
+
+    // Negative: non-Gray 3-bit feedback counter `{ ~fb, epoch[0], ~epoch[1] }` (2-bit jump 000->101).
+    let bad_epoch_sv = r#"
+module non_gray_epoch_bad (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       inc,
+    input  logic       clr_a,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       b_en,
+    output logic [2:0] g_out
+);
+    logic [2:0] epoch, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n)     epoch <= 3'd0;
+        else if (inc && !clr_a) epoch <= {~epoch[2], epoch[0], ~epoch[1]};
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin s1 <= 3'd0; s2 <= 3'd0; end
+        else          begin s1 <= epoch; s2 <= s1; end
+    end
+    assign g_out = b_en ? s2 : 3'd0;
+endmodule
+"#;
+    let (p_bad, _) = run_inline_structural("non_gray_epoch_bad", bad_epoch_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_bad.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "non-Gray multi-bit jump must still emit CDC-004: {:?}",
+        p_bad.hard_violations
+    );
+}
+
+#[test]
+fn independent_toggle_ack_echo_bank_passes_while_reconverging_ack_fails() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {ring*}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {pulse_out*}]\n";
+
+    // Positive (C3): 4-channel independent toggle handshake with return ack echo bank.
+    let good_echo_sv = r#"
+module toggle_ack_echo_ok (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic [3:0] ring,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    output logic [3:0] pulse_out
+);
+    logic [3:0] req, pending, req_s1, req_s2, ack, ack_s1, ack_s2, set_p;
+    wire  [3:0] busy = req ^ ack_s2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            req <= 4'd0; pending <= 4'd0; ack_s1 <= 4'd0; ack_s2 <= 4'd0;
+        end else begin
+            ack_s1  <= ack;
+            ack_s2  <= ack_s1;
+            req     <= req ^ ((ring | pending) & ~busy);
+            pending <= (ring | pending) & busy;
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            req_s1 <= 4'd0; req_s2 <= 4'd0; ack <= 4'd0; set_p <= 4'd0;
+        end else begin
+            req_s1 <= req;
+            req_s2 <= req_s1;
+            ack    <= req_s2;
+            set_p  <= req_s2 ^ ack;
+        end
+    end
+    assign pulse_out = set_p;
+endmodule
+"#;
+    let (p_good, _) = run_inline_structural("toggle_ack_echo_ok", good_echo_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_good.hard_violations.is_empty(),
+        "independent toggle-ack echo bank must pass without CDC-004: {:?}",
+        p_good.hard_violations
+    );
+
+    // Negative: 2-channel toggle bank whose return ack bits reconverge in `launch[1]`.
+    let bad_reconv_ack_sv = r#"
+module toggle_ack_reconv_bad (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic [3:0] ring,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    output logic [3:0] pulse_out
+);
+    logic [1:0] sent, sent_s1, sent_s2, taken, taken_s1, taken_s2;
+    wire  [1:0] idle   = ~(sent ^ taken_s2);
+    wire  [1:0] launch = {ring[0] && !idle[0] && idle[1], ring[0] && idle[0]};
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            sent <= 2'd0; taken_s1 <= 2'd0; taken_s2 <= 2'd0;
+        end else begin
+            taken_s1 <= taken;
+            taken_s2 <= taken_s1;
+            sent     <= sent ^ launch;
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            sent_s1 <= 2'd0; sent_s2 <= 2'd0; taken <= 2'd0;
+        end else begin
+            sent_s1 <= sent;
+            sent_s2 <= sent_s1;
+            taken   <= sent_s2;
+        end
+    end
+    assign pulse_out = {2'b00, sent_s2 ^ taken};
+endmodule
+"#;
+    let (p_bad, _) = run_inline_structural("toggle_ack_reconv_bad", bad_reconv_ack_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_bad.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "reconverging return ack bank must still emit CDC-004: {:?}",
+        p_bad.hard_violations
+    );
+}
+
+#[test]
+fn registered_onehot_mask_vector_qualifies_fifo_readout_while_unqualified_fails() {
+    let sdc = "create_clock -name wclk -period 10.0 [get_ports wclk]\n\
+               create_clock -name rclk -period 13.0 [get_ports rclk]\n\
+               set_clock_groups -asynchronous -group {wclk} -group {rclk}\n\
+               set_input_delay -clock wclk 1.0 [get_ports {wpush wdata*}]\n\
+               set_input_delay -clock rclk 1.0 [get_ports {rpop}]\n\
+               set_output_delay -clock rclk 1.0 [get_ports {rdata*}]\n";
+
+    let mk_sv = |mask_en_expr: &str| {
+        format!(
+            r#"
+module onehot_mask_fifo_case (
+    input  logic       wclk,
+    input  logic       wrst_n,
+    input  logic       wpush,
+    input  logic [7:0] wdata,
+    input  logic       rclk,
+    input  logic       rrst_n,
+    input  logic       rpop,
+    output logic [7:0] rdata
+);
+    logic [2:0] wbin, wgray, rbin, rgray, wgray_s1, wgray_s2, rgray_s1, rgray_s2;
+    logic [31:0] storage;
+    logic [3:0] active;
+    logic [7:0] out_q;
+    wire wfull = (wgray == {{~rgray_s2[2:1], rgray_s2[0]}});
+    wire avail = (wgray_s2 != rgray);
+    wire do_pop = avail && rpop;
+    always_ff @(posedge wclk or negedge wrst_n) begin
+        if (!wrst_n) begin
+            wbin <= 3'd0; wgray <= 3'd0; rgray_s1 <= 3'd0; rgray_s2 <= 3'd0; storage <= 32'd0;
+        end else begin
+            rgray_s1 <= rgray; rgray_s2 <= rgray_s1;
+            if (wpush && !wfull) begin
+                storage[wbin[1:0]*8 +: 8] <= wdata;
+                wbin  <= wbin + 3'd1;
+                wgray <= (wbin + 3'd1) ^ ((wbin + 3'd1) >> 1);
+            end
+        end
+    end
+    wire [3:0] next_active = ({mask_en_expr}) ? (4'd1 << rbin[1:0]) : 4'd0;
+    wire [7:0] muxed = (storage[7:0]   & {{8{{active[0]}}}}) |
+                       (storage[15:8]  & {{8{{active[1]}}}}) |
+                       (storage[23:16] & {{8{{active[2]}}}}) |
+                       (storage[31:24] & {{8{{active[3]}}}});
+    always_ff @(posedge rclk or negedge rrst_n) begin
+        if (!rrst_n) begin
+            rbin <= 3'd0; rgray <= 3'd0; wgray_s1 <= 3'd0; wgray_s2 <= 3'd0;
+            active <= 4'd0; out_q <= 8'd0;
+        end else begin
+            wgray_s1 <= wgray; wgray_s2 <= wgray_s1;
+            active   <= next_active;
+            out_q    <= muxed;
+            if (do_pop) begin
+                rbin  <= rbin + 3'd1;
+                rgray <= (rbin + 3'd1) ^ ((rbin + 3'd1) >> 1);
+            end
+        end
+    end
+    assign rdata = out_q;
+endmodule
+"#
+        )
+    };
+
+    let (p_good, _) = run_inline_structural("onehot_mask_fifo_case", &mk_sv("do_pop"), sdc, RunProfile::Benchmark);
+    assert!(
+        !p_good.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "qualified registered one-hot mask readout must not emit CDC-001: {:?}",
+        p_good.hard_violations
+    );
+
+    let (p_bad, _) = run_inline_structural("onehot_mask_fifo_case", &mk_sv("rpop"), sdc, RunProfile::Benchmark);
+    assert!(
+        p_bad.hard_violations.iter().any(|f| f.code == "CDC-001" && f.sink == "out_q"),
+        "unqualified registered one-hot mask readout must still emit CDC-001: {:?}",
+        p_bad.hard_violations
+    );
+}
+
+#[test]
+fn gated_mcp_capture_followed_by_pipeline_stage_defers_from_2ff_sync() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {send_en din*}]\n\
+               set_input_delay -clock clk_b 1.0 [get_ports {local_en}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {dout*}]\n";
+
+    let mk_sv = |gate_expr: &str| {
+        format!(
+            r#"
+module mcp_pipe_stage_case (
+    input  logic        clk_a,
+    input  logic        rst_a_n,
+    input  logic        send_en,
+    input  logic [15:0] din,
+    input  logic        clk_b,
+    input  logic        rst_b_n,
+    input  logic        local_en,
+    output logic [15:0] dout
+);
+    logic req, ack, req_s1, req_s2, ack_s1, ack_s2, local_q;
+    logic [15:0] batch, batch_meta, batch_sync;
+    wire send_batch = (req == ack_s2) && send_en;
+    wire take_batch = (req_s2 != ack);
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            req <= 1'b0; ack_s1 <= 1'b0; ack_s2 <= 1'b0; batch <= 16'd0;
+        end else begin
+            ack_s1 <= ack; ack_s2 <= ack_s1;
+            if (send_batch) begin
+                req   <= ~req;
+                batch <= din;
+            end
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            req_s1 <= 1'b0; req_s2 <= 1'b0; ack <= 1'b0; local_q <= 1'b0;
+            batch_meta <= 16'd0; batch_sync <= 16'd0;
+        end else begin
+            req_s1  <= req; req_s2 <= req_s1;
+            ack     <= req_s2;
+            local_q <= local_en;
+            batch_meta <= ({gate_expr}) ? batch : 16'd0;
+            batch_sync <= batch_meta;
+        end
+    end
+    assign dout = batch_sync;
+endmodule
+"#
+        )
+    };
+
+    let (p_good, _) = run_inline_structural("mcp_pipe_stage_case", &mk_sv("take_batch"), sdc, RunProfile::Benchmark);
+    assert!(
+        p_good.hard_violations.is_empty(),
+        "MCP-gated capture + same-domain pipeline stage must not emit CDC-004/CDC-001: {:?}",
+        p_good.hard_violations
+    );
+    assert!(
+        p_good.payload_crossings.iter().any(|p| p.dst_name == "batch_meta"),
+        "expected qualified MCP payload crossing on batch_meta: {:?}",
+        p_good.payload_crossings
+    );
+
+    let (p_bad, _) = run_inline_structural("mcp_pipe_stage_case", &mk_sv("local_q"), sdc, RunProfile::Benchmark);
+    assert!(
+        p_bad.hard_violations.iter().any(|f| f.code == "CDC-001" && f.sink == "batch_meta"),
+        "unqualified capture + pipeline stage must emit CDC-001 on batch_meta: {:?}",
+        p_bad.hard_violations
+    );
+}

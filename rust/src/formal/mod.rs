@@ -101,6 +101,8 @@ pub enum ObligationSpec {
         rgray_bits: Vec<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_occupancy: Option<u64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        johnson: bool,
     },
 }
 

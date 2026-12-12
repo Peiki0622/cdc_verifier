@@ -132,6 +132,7 @@ pub fn build_obligation_monitors(
                 wgray_bits,
                 rgray_bits,
                 max_occupancy: Some(max_occ),
+                johnson,
             } if wgray_bits.len() >= 2 && wgray_bits.len() == rgray_bits.len() => {
                 let (Some(wclk), Some(rclk)) = (
                     domain_clock_probe_for_bits(nl, setup, &obl.src_domain, wgray_bits),
@@ -140,13 +141,6 @@ pub fn build_obligation_monitors(
                     continue;
                 };
                 let p = wgray_bits.len();
-                let g2b = |sig: &str| -> String {
-                    let terms: Vec<String> = (0..p)
-                        .rev()
-                        .map(|i| format!("(^{sig}[{}:{i}])", p - 1))
-                        .collect();
-                    format!("{{{}}}", terms.join(", "))
-                };
                 let mut sv = String::new();
                 let _ = writeln!(
                     sv,
@@ -157,9 +151,48 @@ pub fn build_obligation_monitors(
                 emit_seed_and_clk(&mut sv, pol(rclk.edge), salt);
                 let _ = writeln!(sv, "  wire sclk_ev = {} ? sclk : ~sclk;", pol(wclk.edge));
                 let _ = writeln!(sv, "  logic [2:0] s_warm = 3'd0;");
-                let _ = writeln!(sv, "  wire [{}:0] wb = {};", p - 1, g2b("wg"));
-                let _ = writeln!(sv, "  wire [{}:0] rb = {};", p - 1, g2b("rg"));
-                let _ = writeln!(sv, "  wire [{}:0] occ = wb - rb;", p - 1);
+                if *johnson {
+                    let bw = (usize::BITS - (4 * p).leading_zeros()) as usize;
+                    let pop_expr = |sig: &str| -> String {
+                        let terms: Vec<String> = (0..p)
+                            .map(|i| format!("{{{}'b0, {sig}[{i}]}}", bw - 1))
+                            .collect();
+                        format!("({})", terms.join(" + "))
+                    };
+                    let _ = writeln!(sv, "  wire [{}:0] wpop = {};", bw - 1, pop_expr("wg"));
+                    let _ = writeln!(sv, "  wire [{}:0] rpop = {};", bw - 1, pop_expr("rg"));
+                    let _ = writeln!(
+                        sv,
+                        "  wire [{}:0] wb = wg[{}] ? ({bw}'d{} - wpop) : wpop;",
+                        bw - 1,
+                        p - 1,
+                        2 * p
+                    );
+                    let _ = writeln!(
+                        sv,
+                        "  wire [{}:0] rb = rg[{}] ? ({bw}'d{} - rpop) : rpop;",
+                        bw - 1,
+                        p - 1,
+                        2 * p
+                    );
+                    let _ = writeln!(
+                        sv,
+                        "  wire [{}:0] occ = (wb >= rb) ? (wb - rb) : (wb + {bw}'d{} - rb);",
+                        bw - 1,
+                        2 * p
+                    );
+                } else {
+                    let g2b = |sig: &str| -> String {
+                        let terms: Vec<String> = (0..p)
+                            .rev()
+                            .map(|i| format!("(^{sig}[{}:{i}])", p - 1))
+                            .collect();
+                        format!("{{{}}}", terms.join(", "))
+                    };
+                    let _ = writeln!(sv, "  wire [{}:0] wb = {};", p - 1, g2b("wg"));
+                    let _ = writeln!(sv, "  wire [{}:0] rb = {};", p - 1, g2b("rg"));
+                    let _ = writeln!(sv, "  wire [{}:0] occ = wb - rb;", p - 1);
+                }
                 let _ = writeln!(
                     sv,
                     "  always @(posedge sclk_ev or negedge rst_ok) if (!rst_ok) s_warm <= 3'd0; else if (s_warm < 3'd4) s_warm <= s_warm + 3'd1;"

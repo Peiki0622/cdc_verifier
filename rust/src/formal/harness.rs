@@ -1506,27 +1506,68 @@ pub fn build_obligation_harness_for_cone(
         ObligationSpec::Fifo {
             wgray_bits,
             max_occupancy,
+            johnson,
             ..
         } => {
             let p = wgray_bits.len();
-            let g2b = |probe: &str| -> String {
-                let terms: Vec<String> = (0..p)
-                    .rev()
-                    .map(|i| format!("(^{probe}[{}:{i}])", p - 1))
-                    .collect();
-                format!("{{{}}}", terms.join(", "))
-            };
-            let _ = writeln!(decls, "  wire {} wbin = {};", range(p), g2b("cdcprobe_w"));
-            let _ = writeln!(decls, "  wire {} rbin = {};", range(p), g2b("cdcprobe_r"));
-            let _ = writeln!(decls, "  wire {} occ = wbin - rbin;", range(p));
-            let _ = writeln!(props, "    if (armed) begin");
-            if let Some(max_occ) = max_occupancy {
-                let _ = writeln!(props, "      assert (occ <= {p}'d{max_occ});");
-                let _ = writeln!(props, "      cover (occ != {});", zeros(p));
+            if *johnson {
+                let bw = (usize::BITS - (4 * p).leading_zeros()) as usize;
+                let pop_expr = |probe: &str| -> String {
+                    let terms: Vec<String> = (0..p)
+                        .map(|i| format!("{{{}'b0, {probe}[{i}]}}", bw - 1))
+                        .collect();
+                    format!("({})", terms.join(" + "))
+                };
+                let _ = writeln!(decls, "  wire {} wpop = {};", range(bw), pop_expr("cdcprobe_w"));
+                let _ = writeln!(decls, "  wire {} rpop = {};", range(bw), pop_expr("cdcprobe_r"));
+                let _ = writeln!(
+                    decls,
+                    "  wire {} wbin = cdcprobe_w[{}] ? ({bw}'d{} - wpop) : wpop;",
+                    range(bw),
+                    p - 1,
+                    2 * p
+                );
+                let _ = writeln!(
+                    decls,
+                    "  wire {} rbin = cdcprobe_r[{}] ? ({bw}'d{} - rpop) : rpop;",
+                    range(bw),
+                    p - 1,
+                    2 * p
+                );
+                let _ = writeln!(
+                    decls,
+                    "  wire {} occ = (wbin >= rbin) ? (wbin - rbin) : (wbin + {bw}'d{} - rbin);",
+                    range(bw),
+                    2 * p
+                );
+                let _ = writeln!(props, "    if (armed) begin");
+                if let Some(max_occ) = max_occupancy {
+                    let _ = writeln!(props, "      assert (occ <= {bw}'d{max_occ});");
+                    let _ = writeln!(props, "      cover (occ != {});", zeros(bw));
+                } else {
+                    let _ = writeln!(props, "      cover (1'b0);");
+                }
+                let _ = writeln!(props, "    end");
             } else {
-                let _ = writeln!(props, "      cover (1'b0);");
+                let g2b = |probe: &str| -> String {
+                    let terms: Vec<String> = (0..p)
+                        .rev()
+                        .map(|i| format!("(^{probe}[{}:{i}])", p - 1))
+                        .collect();
+                    format!("{{{}}}", terms.join(", "))
+                };
+                let _ = writeln!(decls, "  wire {} wbin = {};", range(p), g2b("cdcprobe_w"));
+                let _ = writeln!(decls, "  wire {} rbin = {};", range(p), g2b("cdcprobe_r"));
+                let _ = writeln!(decls, "  wire {} occ = wbin - rbin;", range(p));
+                let _ = writeln!(props, "    if (armed) begin");
+                if let Some(max_occ) = max_occupancy {
+                    let _ = writeln!(props, "      assert (occ <= {p}'d{max_occ});");
+                    let _ = writeln!(props, "      cover (occ != {});", zeros(p));
+                } else {
+                    let _ = writeln!(props, "      cover (1'b0);");
+                }
+                let _ = writeln!(props, "    end");
             }
-            let _ = writeln!(props, "    end");
         }
         ObligationSpec::Pulse {
             src_input_port,
@@ -2750,6 +2791,7 @@ pub fn build_batched_observer_cover_harness(
             ObligationSpec::Fifo {
                 wgray_bits,
                 rgray_bits,
+                johnson,
                 ..
             } => {
                 let p = wgray_bits.len();
@@ -2763,25 +2805,62 @@ pub fn build_batched_observer_cover_harness(
                     name: rn.clone(),
                     bits: rgray_bits.clone(),
                 });
-                let g2b = |probe: &str| -> String {
-                    let terms: Vec<String> = (0..p)
-                        .rev()
-                        .map(|i| format!("(^{probe}[{}:{i}])", p - 1))
-                        .collect();
-                    format!("{{{}}}", terms.join(", "))
-                };
-                let _ = writeln!(
-                    decls,
-                    "  wire {} c{j}_occ = {} - {};",
-                    range(p),
-                    g2b(&wn),
-                    g2b(&rn)
-                );
-                let _ = writeln!(
-                    props,
-                    "    if (armed) cdc_cov_{j}: cover (c{j}_occ != {});",
-                    zeros(p)
-                );
+                if *johnson {
+                    let bw = (usize::BITS - (4 * p).leading_zeros()) as usize;
+                    let pop_expr = |probe: &str| -> String {
+                        let terms: Vec<String> = (0..p)
+                            .map(|i| format!("{{{}'b0, {probe}[{i}]}}", bw - 1))
+                            .collect();
+                        format!("({})", terms.join(" + "))
+                    };
+                    let _ = writeln!(decls, "  wire {} c{j}_wpop = {};", range(bw), pop_expr(&wn));
+                    let _ = writeln!(decls, "  wire {} c{j}_rpop = {};", range(bw), pop_expr(&rn));
+                    let _ = writeln!(
+                        decls,
+                        "  wire {} c{j}_wbin = {wn}[{}] ? ({bw}'d{} - c{j}_wpop) : c{j}_wpop;",
+                        range(bw),
+                        p - 1,
+                        2 * p
+                    );
+                    let _ = writeln!(
+                        decls,
+                        "  wire {} c{j}_rbin = {rn}[{}] ? ({bw}'d{} - c{j}_rpop) : c{j}_rpop;",
+                        range(bw),
+                        p - 1,
+                        2 * p
+                    );
+                    let _ = writeln!(
+                        decls,
+                        "  wire {} c{j}_occ = (c{j}_wbin >= c{j}_rbin) ? (c{j}_wbin - c{j}_rbin) : (c{j}_wbin + {bw}'d{} - c{j}_rbin);",
+                        range(bw),
+                        2 * p
+                    );
+                    let _ = writeln!(
+                        props,
+                        "    if (armed) cdc_cov_{j}: cover (c{j}_occ != {});",
+                        zeros(bw)
+                    );
+                } else {
+                    let g2b = |probe: &str| -> String {
+                        let terms: Vec<String> = (0..p)
+                            .rev()
+                            .map(|i| format!("(^{probe}[{}:{i}])", p - 1))
+                            .collect();
+                        format!("{{{}}}", terms.join(", "))
+                    };
+                    let _ = writeln!(
+                        decls,
+                        "  wire {} c{j}_occ = {} - {};",
+                        range(p),
+                        g2b(&wn),
+                        g2b(&rn)
+                    );
+                    let _ = writeln!(
+                        props,
+                        "    if (armed) cdc_cov_{j}: cover (c{j}_occ != {});",
+                        zeros(p)
+                    );
+                }
             }
             ObligationSpec::Pulse { .. } => unreachable!(),
         }
@@ -2879,8 +2958,9 @@ pub fn cone_isomorphism_key_until(
             wgray_bits,
             rgray_bits,
             max_occupancy,
+            johnson,
         } => {
-            let _ = write!(out, "FIFO({mode:?},cap={max_occupancy:?});");
+            let _ = write!(out, "FIFO({mode:?},cap={max_occupancy:?},j={johnson});");
             groups.push(wgray_bits.clone());
             groups.push(rgray_bits.clone());
             cone_roots.extend(wgray_bits.iter().copied());

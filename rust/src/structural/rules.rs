@@ -1297,6 +1297,31 @@ fn conj_clean_mask_bit(
     force_one: bool,
     depth: usize,
 ) -> DomSet {
+    conj_clean_mask_bit_budget(
+        nl,
+        bit,
+        dst_dom,
+        syncs,
+        fast_masks,
+        mask_qual_names,
+        force_one,
+        depth,
+        1,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn conj_clean_mask_bit_budget(
+    nl: &Netlist,
+    bit: BitId,
+    dst_dom: DomainId,
+    syncs: &SyncDetectionResult,
+    fast_masks: &UnsyncDomainMasks,
+    mask_qual_names: &mut BTreeMap<DomainId, BTreeSet<String>>,
+    force_one: bool,
+    depth: usize,
+    flop_budget: usize,
+) -> DomSet {
     let p = peel_buf_only(nl, bit);
     if p.is_const() {
         return DomSet::empty();
@@ -1335,7 +1360,7 @@ fn conj_clean_mask_bit(
                 if bits.len() == out_width {
                     bits.get(bit_pos as usize)
                         .map(|&ib| {
-                            conj_clean_mask_bit(
+                            conj_clean_mask_bit_budget(
                                 nl,
                                 ib,
                                 dst_dom,
@@ -1344,6 +1369,7 @@ fn conj_clean_mask_bit(
                                 q,
                                 f1,
                                 depth - 1,
+                                flop_budget,
                             )
                         })
                         .unwrap_or_default()
@@ -1848,7 +1874,63 @@ fn conj_clean_mask_bit(
                 !force_one
             };
             if polarity_ok && !fast_masks.may_reach_async(p, dst_dom) {
-                collect_clean_mask_qualifiers(nl, &[p], dst_dom, syncs, fast_masks, mask_qual_names)
+                let direct = collect_clean_mask_qualifiers(
+                    nl,
+                    &[p],
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    mask_qual_names,
+                );
+                if !direct.is_empty() {
+                    return direct;
+                }
+                // Registered multi-bit one-hot enable/mask flop (e.g. `active <= pop ? (1 << slot) : '0`):
+                // step at most one cycle (`flop_budget > 0`) into its un-peeled D-input bit when there is
+                // no self-hold feedback (`!hold.is_enabled`), ensuring multi-bit counters cannot pass.
+                if flop_budget > 0 && cell.kind.is_flop() && depth > 1 {
+                    if let Some(ref ff) = cell.ff_info {
+                        if ff.q_bits.len() > 1 {
+                            let hold = crate::structural::sync_detect::peel_hold_mux(
+                                nl,
+                                cell_id,
+                                bit_pos as usize,
+                            );
+                            if !hold.is_enabled {
+                                if let Some(&d_bit) = ff.d_bits.get(bit_pos as usize) {
+                                    let stepped = conj_clean_mask_bit_budget(
+                                        nl,
+                                        d_bit,
+                                        dst_dom,
+                                        syncs,
+                                        fast_masks,
+                                        mask_qual_names,
+                                        force_one,
+                                        (depth - 1).min(8),
+                                        flop_budget - 1,
+                                    );
+                                    if !stepped.is_empty() {
+                                        return stepped;
+                                    }
+                                }
+                                if !force_one && !hold.srst_bits.is_empty() {
+                                    let via_srst = collect_clean_mask_qualifiers(
+                                        nl,
+                                        &hold.srst_bits,
+                                        dst_dom,
+                                        syncs,
+                                        fast_masks,
+                                        mask_qual_names,
+                                    );
+                                    if !via_srst.is_empty() {
+                                        return via_srst;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DomSet::empty()
             } else {
                 DomSet::empty()
             }
