@@ -779,6 +779,272 @@ fn verify_fifo_storage_words_for_crossing(
     None
 }
 
+/// Collect the local domain flops that determine the *value* of a pointer bus (`ptr_gray` and its
+/// direct binary shadow `ptr_bin`), deliberately excluding enable/reset control cones so unrelated
+/// counters (e.g. a record-credit counter gating a batch counter) are not conflated.
+fn local_ptr_value_flops(
+    nl: &Netlist,
+    setup: &SetupResult,
+    dom_id: DomainId,
+    ptr_bits: &[BitId],
+) -> HashSet<CellId> {
+    let mut flops: HashSet<CellId> = HashSet::new();
+    let mut queue: VecDeque<BitId> = VecDeque::new();
+    let mut seen: HashSet<BitId> = HashSet::new();
+    for &raw_b in ptr_bits {
+        let p = peel_buf_only(nl, raw_b);
+        if let Some(BitDriver::CellOut {
+            cell_id, bit_pos, ..
+        }) = nl.driver_of(p)
+        {
+            if nl.cell(cell_id).kind.is_flop()
+                && single_flop_domain(setup, cell_id).is_some_and(|(d, _)| d == dom_id)
+            {
+                flops.insert(cell_id);
+                let hold = peel_hold_mux(nl, cell_id, bit_pos as usize);
+                for db in hold.data_bits {
+                    if !db.is_const() && seen.insert(db) {
+                        queue.push_back(db);
+                    }
+                }
+            }
+        }
+    }
+    while let Some(cur) = queue.pop_front() {
+        let p = peel_buf_only(nl, cur);
+        if p.is_const() {
+            continue;
+        }
+        let Some(BitDriver::CellOut { cell_id, .. }) = nl.driver_of(p) else {
+            continue;
+        };
+        let c = nl.cell(cell_id);
+        if c.kind.is_flop() {
+            if single_flop_domain(setup, cell_id).is_some_and(|(d, _)| d == dom_id) {
+                flops.insert(cell_id);
+            }
+        } else if c.kind.is_combinational() && seen.len() < 1024 {
+            let is_mux = matches!(
+                c.kind,
+                CellKind::Mux | CellKind::Pmux | CellKind::Bmux | CellKind::Bwmux
+            );
+            for (pin, ins) in &c.inputs {
+                if is_mux && pin == "S" {
+                    continue;
+                }
+                for &ib in ins {
+                    if !ib.is_const() && seen.insert(ib) {
+                        queue.push_back(ib);
+                    }
+                }
+            }
+        }
+    }
+    flops
+}
+
+fn is_ptr_compare_cell(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "$eq"
+            | "$ne"
+            | "$eqx"
+            | "$nex"
+            | "$lt"
+            | "$le"
+            | "$gt"
+            | "$ge"
+            | "$sub"
+            | "$add"
+            | "$xor"
+            | "$xnor"
+            | "$_XOR_"
+            | "$_XNOR_"
+    )
+}
+
+/// Verify that `remote_tails` (the synchronized opposite-end Gray pointer) is directly compared or
+/// subtracted against `local_srcs` (or its direct binary shadow counter) in `dom_id`.
+///
+/// Prevents `OBL-FIFO` from pairing two Gray pointers that live in incompatible coordinate spaces
+/// (e.g. a batch pointer in `EV_CLK -> RD_CLK` paired with a record credit pointer in `RD_CLK -> EV_CLK`)
+/// where each domain compares against a different local counter.
+fn pointers_directly_compared(
+    nl: &Netlist,
+    setup: &SetupResult,
+    dom_id: DomainId,
+    remote_tails: &HashSet<BitId>,
+    local_srcs: &[BitId],
+) -> bool {
+    // 1. Propagate pure self-closed value transforms of `remote_tails` (e.g. `gray_to_bin`,
+    //    MSB inversion `~rgray[W-1:W-2]`, optional 1-stage pure pipeline register).
+    let mut remote_val: HashSet<BitId> = remote_tails
+        .iter()
+        .map(|&b| peel_buf_only(nl, b))
+        .filter(|b| !b.is_const())
+        .collect();
+    let mut r_queue: VecDeque<(BitId, usize)> = remote_val.iter().map(|&b| (b, 0)).collect();
+    let mut r_visited_cells: HashSet<CellId> = HashSet::new();
+    while let Some((cur, flop_hops)) = r_queue.pop_front() {
+        for sink in nl.sinks_of(cur) {
+            let cid = sink.cell_id;
+            let c = nl.cell(cid);
+            if c.kind.is_flop() {
+                if flop_hops == 0
+                    && single_flop_domain(setup, cid).is_some_and(|(d, _)| d == dom_id)
+                {
+                    if let Some(ref ff) = c.ff_info {
+                        if let Some(&db) = ff.d_bits.get(sink.bit_pos as usize) {
+                            let pd = peel_buf_only(nl, db);
+                            if remote_val.contains(&pd) {
+                                if let Some(&qb) = ff.q_bits.get(sink.bit_pos as usize) {
+                                    let pq = peel_buf_only(nl, qb);
+                                    if !pq.is_const() && remote_val.insert(pq) {
+                                        r_queue.push_back((pq, 1));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if !c.kind.is_combinational() || remote_val.len() >= 1024 {
+                continue;
+            }
+            let pure_transform = matches!(
+                c.type_name.as_str(),
+                "$buf"
+                    | "$pos"
+                    | "$not"
+                    | "$_NOT_"
+                    | "$neg"
+                    | "$xor"
+                    | "$xnor"
+                    | "$_XOR_"
+                    | "$_XNOR_"
+                    | "$shr"
+                    | "$sshr"
+                    | "$shl"
+                    | "$add"
+                    | "$sub"
+            );
+            if !pure_transform {
+                continue;
+            }
+            // Only expand through binary cells when ALL non-constant inputs are already in `remote_val`
+            // (so `gray_to_bin` XOR trees expand, while `wptr - rptr_sync` stops at the comparison).
+            let all_inputs_remote = c.inputs.iter().all(|(_, ins)| {
+                ins.iter()
+                    .all(|&ib| ib.is_const() || remote_val.contains(&peel_buf_only(nl, ib)))
+            });
+            if all_inputs_remote && r_visited_cells.insert(cid) {
+                for (_, outs) in &c.outputs {
+                    for &ob in outs {
+                        let po = peel_buf_only(nl, ob);
+                        if !po.is_const() && remote_val.insert(po) {
+                            r_queue.push_back((po, flop_hops));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Propagate local pointer value bits (`ptr_gray`, `ptr_bin`, `ptr_bin + 1`, `bin2gray(ptr_next)`).
+    let local_flops = local_ptr_value_flops(nl, setup, dom_id, local_srcs);
+    let mut local_val: HashSet<BitId> = HashSet::new();
+    for &fcid in &local_flops {
+        if let Some(ref ff) = nl.cell(fcid).ff_info {
+            for &qb in &ff.q_bits {
+                let pq = peel_buf_only(nl, qb);
+                if !pq.is_const() && !remote_val.contains(&pq) {
+                    local_val.insert(pq);
+                }
+            }
+        }
+    }
+    let mut l_queue: VecDeque<BitId> = local_val.iter().copied().collect();
+    let mut l_visited_cells: HashSet<CellId> = HashSet::new();
+    while let Some(cur) = l_queue.pop_front() {
+        for sink in nl.sinks_of(cur) {
+            let cid = sink.cell_id;
+            let c = nl.cell(cid);
+            if !c.kind.is_combinational() || local_val.len() >= 1024 {
+                continue;
+            }
+            // Never cross through a cell that already takes a `remote_val` input.
+            let touches_remote = c.inputs.iter().any(|(_, ins)| {
+                ins.iter()
+                    .any(|&ib| !ib.is_const() && remote_val.contains(&peel_buf_only(nl, ib)))
+            });
+            if touches_remote {
+                continue;
+            }
+            let ok_local = match c.type_name.as_str() {
+                "$buf" | "$pos" | "$not" | "$_NOT_" | "$neg" | "$shr" | "$sshr" | "$shl" => true,
+                "$xor" | "$xnor" | "$_XOR_" | "$_XNOR_" => c.inputs.iter().all(|(_, ins)| {
+                    ins.iter()
+                        .all(|&ib| ib.is_const() || local_val.contains(&peel_buf_only(nl, ib)))
+                }),
+                "$add" | "$sub" => c.inputs.iter().any(|(_, ins)| {
+                    let non_const: Vec<BitId> = ins
+                        .iter()
+                        .map(|&ib| peel_buf_only(nl, ib))
+                        .filter(|b| !b.is_const())
+                        .collect();
+                    non_const.len() >= 2 && non_const.iter().all(|b| local_val.contains(b))
+                }),
+                "$mux" | "$pmux" => c
+                    .inputs
+                    .iter()
+                    .filter(|(p, _)| p != "S")
+                    .any(|(_, ins)| {
+                        ins.iter()
+                            .any(|&ib| !ib.is_const() && local_val.contains(&peel_buf_only(nl, ib)))
+                    }),
+                _ => false,
+            };
+            if ok_local && l_visited_cells.insert(cid) {
+                for (_, outs) in &c.outputs {
+                    for &ob in outs {
+                        let po = peel_buf_only(nl, ob);
+                        if !po.is_const() && !remote_val.contains(&po) && local_val.insert(po) {
+                            l_queue.push_back(po);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Check whether any comparator / subtractor / XOR directly combines `remote_val` & `local_val`.
+    let mut candidate_cells: HashSet<CellId> = HashSet::new();
+    for &rb in &remote_val {
+        for sink in nl.sinks_of(rb) {
+            candidate_cells.insert(sink.cell_id);
+        }
+    }
+    for cid in candidate_cells {
+        let c = nl.cell(cid);
+        if !is_ptr_compare_cell(c.type_name.as_str()) {
+            continue;
+        }
+        let has_remote = c.inputs.iter().any(|(_, ins)| {
+            ins.iter()
+                .any(|&ib| !ib.is_const() && remote_val.contains(&peel_buf_only(nl, ib)))
+        });
+        let has_local = c.inputs.iter().any(|(_, ins)| {
+            ins.iter()
+                .any(|&ib| !ib.is_const() && local_val.contains(&peel_buf_only(nl, ib)))
+        });
+        if has_remote && has_local {
+            return true;
+        }
+    }
+    false
+}
+
 fn gen_fifo(
     nl: &Netlist,
     setup: &SetupResult,
@@ -847,6 +1113,11 @@ fn gen_fifo(
                 let r_tails: HashSet<BitId> = rb.tail_q_bit_ids.iter().map(|&b| BitId(b)).collect();
                 let d1 = min_same_domain_hops(nl, setup, r_dom, &w_tails, &r_srcs, 2)?;
                 let d2 = min_same_domain_hops(nl, setup, w_dom, &r_tails, &w_srcs, 2)?;
+                if !pointers_directly_compared(nl, setup, r_dom, &w_tails, &r_srcs)
+                    || !pointers_directly_compared(nl, setup, w_dom, &r_tails, &w_srcs)
+                {
+                    return None;
+                }
                 let pref = common_prefix_len(&w_bus.src_base_name, &rb.src_base_name);
                 Some(((d1 + d2, std::cmp::Reverse(pref)), rb))
             })

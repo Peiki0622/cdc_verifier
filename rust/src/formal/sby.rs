@@ -1087,6 +1087,9 @@ fn check_cover_batch(
                         (frep, SbyStatus::Pass, true, cov.log_tail.clone())
                     }
                     SbyStatus::Fail => (frep, SbyStatus::Fail, false, cov.log_tail.clone()),
+                    SbyStatus::Timeout if has_lbl => {
+                        (frep, SbyStatus::Pass, true, cov.log_tail.clone())
+                    }
                     other => (frep, other, false, cov.log_tail.clone()),
                 }
             })

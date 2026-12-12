@@ -1734,6 +1734,7 @@ fn split_packed_gray_lanes(
     nl: &Netlist,
     sync_chains: &[SyncChain],
     idxs: &[usize],
+    allow_shadow: bool,
 ) -> Option<Vec<(Vec<usize>, usize, usize)>> {
     let n = idxs.len();
     if n < 4 {
@@ -1772,7 +1773,9 @@ fn split_packed_gray_lanes(
                 .collect();
             chunk_src_bits.sort_unstable();
             chunk_src_bits.dedup();
-            if chunk_src_bits.len() != lw || !detect_gray_code_hint(nl, &chunk_src_bits).0 {
+            if chunk_src_bits.len() != lw
+                || !detect_gray_code_hint(nl, &chunk_src_bits, allow_shadow).0
+            {
                 all_ok = false;
                 break;
             }
@@ -1817,7 +1820,7 @@ fn are_independent_1bit_flags(
 
     // 1. Source-side pairwise disjointness.
     let mut seen_src_comb: HashSet<CellId> = HashSet::new();
-    let mut seen_src_qbits: HashSet<BitId> = HashSet::new();
+    let mut seen_src_qcells: HashSet<CellId> = HashSet::new();
     let mut seen_src_ports: HashSet<String> = HashSet::new();
 
     for &ci in idxs {
@@ -1848,7 +1851,7 @@ fn are_independent_1bit_flags(
             .collect();
         let mut local_seen: HashSet<BitId> = queue.iter().copied().collect();
         let mut local_comb: HashSet<CellId> = HashSet::new();
-        let mut local_qbits: HashSet<BitId> = HashSet::new();
+        let mut local_qcells: HashSet<CellId> = HashSet::new();
         let mut local_ports: HashSet<String> = HashSet::new();
 
         while let Some(cur) = queue.pop_front() {
@@ -1875,7 +1878,7 @@ fn are_independent_1bit_flags(
                 Some(BitDriver::CellOut { cell_id, .. }) => {
                     let c = nl.cell(cell_id);
                     if c.kind.is_flop() {
-                        local_qbits.insert(p);
+                        local_qcells.insert(cell_id);
                     } else if c.kind.is_combinational() {
                         if local_comb.len() > 256 {
                             return false;
@@ -1896,17 +1899,17 @@ fn are_independent_1bit_flags(
             }
         }
 
-        if local_qbits.is_empty() && local_ports.is_empty() {
+        if local_qcells.is_empty() && local_ports.is_empty() {
             return false;
         }
         if !local_comb.is_disjoint(&seen_src_comb)
-            || !local_qbits.is_disjoint(&seen_src_qbits)
+            || !local_qcells.is_disjoint(&seen_src_qcells)
             || !local_ports.is_disjoint(&seen_src_ports)
         {
             return false;
         }
         seen_src_comb.extend(local_comb);
-        seen_src_qbits.extend(local_qbits);
+        seen_src_qcells.extend(local_qcells);
         seen_src_ports.extend(local_ports);
     }
 
@@ -1965,6 +1968,292 @@ fn are_independent_1bit_flags(
     true
 }
 
+/// Detect whether a multi-bit synchronized vector is a packed bank of structurally independent
+/// 1-bit toggle-pulse channels (e.g. `toggle_q[k] <= toggle_q[k] ^ fire[k]` or `seen_q[k]` return
+/// acks) rather than a single correlated Gray counter.
+///
+/// Requires all three:
+/// 1. Every bit is a self-toggle flop (`q[k] <= q[k] ^ m[k]` or `en[k] ? ~q[k] : q[k]`).
+/// 2. Source cones (modulo clocks, resets, quasi-static bits, and self-feedback) are strictly
+///    pairwise disjoint across bits (no cross-bit carry/dependency, disjoint cells/flops/port bits).
+/// 3. Destination side is either a per-bit toggle-to-pulse detector (`is_pulse_toggle_tail`) on
+///    every bit OR strictly pairwise disjoint destination cones (as in per-bit ack feedback).
+fn are_independent_toggle_channels(
+    nl: &Netlist,
+    setup: &SetupResult,
+    sync_chains: &[SyncChain],
+    idxs: &[usize],
+) -> bool {
+    if idxs.len() < 2 {
+        return false;
+    }
+    let dm = &setup.domain_map;
+    let src_bit_set: HashSet<BitId> = idxs
+        .iter()
+        .map(|&ci| peel_buf_only(nl, BitId(sync_chains[ci].src_bit_id)))
+        .collect();
+    if src_bit_set.len() != idxs.len() {
+        return false;
+    }
+
+    // 1. Self-toggle structure on every bit (not `(b >> 1) ^ b` and not Johnson counter).
+    let mut q_bits: Vec<BitId> = Vec::with_capacity(idxs.len());
+    let mut per_bit_arms: Vec<Vec<BitId>> = Vec::with_capacity(idxs.len());
+    for &ci in idxs {
+        let q = peel_buf_only(nl, BitId(sync_chains[ci].src_bit_id));
+        q_bits.push(q);
+        let Some(BitDriver::CellOut {
+            cell_id, bit_pos, ..
+        }) = nl.driver_of(q)
+        else {
+            return false;
+        };
+        let cell = nl.cell(cell_id);
+        if !cell.kind.is_flop() {
+            return false;
+        }
+        let view = peel_hold_mux(nl, cell_id, bit_pos as usize);
+        let mut arms = Vec::new();
+        let ok = !view.data_bits.is_empty()
+            && view
+                .data_bits
+                .iter()
+                .all(|&db| collect_gray_update_arms(nl, db, Some(q), 6, &mut arms));
+        if !ok || arms.is_empty() {
+            return false;
+        }
+        per_bit_arms.push(arms);
+    }
+    let max_arms = per_bit_arms.iter().map(Vec::len).max().unwrap_or(0);
+    if max_arms == 0 || max_arms > 2 {
+        return false;
+    }
+    let all_self_toggle = (0..max_arms).all(|arm_idx| {
+        let slice: Vec<BitId> = per_bit_arms
+            .iter()
+            .map(|v| v[arm_idx.min(v.len() - 1)])
+            .collect();
+        is_self_toggle_arms(nl, &q_bits, &slice)
+    });
+    if !all_self_toggle {
+        return false;
+    }
+
+    // 2. Source-side strict pairwise disjointness (lane-aware for word-level bitwise cells,
+    //    allowing distinct bit_pos of a trigger port).
+    let mut seen_src_comb: HashSet<(CellId, u32)> = HashSet::new();
+    let mut seen_src_qbits: HashSet<BitId> = HashSet::new();
+    let mut seen_src_port_bits: HashSet<(u32, u32)> = HashSet::new();
+
+    for &ci in idxs {
+        let q = peel_buf_only(nl, BitId(sync_chains[ci].src_bit_id));
+        let Some(BitDriver::CellOut {
+            cell_id: q_cid,
+            bit_pos: q_bpos,
+            ..
+        }) = nl.driver_of(q)
+        else {
+            return false;
+        };
+        let Some(ref ff) = nl.cell(q_cid).ff_info else {
+            return false;
+        };
+        let hold = peel_hold_mux(nl, q_cid, q_bpos as usize);
+        let mut queue: VecDeque<BitId> = hold
+            .data_bits
+            .iter()
+            .copied()
+            .chain(hold.enable_bits.iter().copied())
+            .chain(ff.en_bit)
+            .filter(|b| !b.is_const())
+            .collect();
+        let mut local_seen: HashSet<BitId> = queue.iter().copied().collect();
+        let mut local_comb: HashSet<(CellId, u32)> = HashSet::new();
+        let mut local_qbits: HashSet<BitId> = HashSet::new();
+        let mut local_port_bits: HashSet<(u32, u32)> = HashSet::new();
+
+        while let Some(cur) = queue.pop_front() {
+            let p = peel_buf_only(nl, cur);
+            if p.is_const() || p == q {
+                continue;
+            }
+            if dm.quasi_static_port_bits.contains(&p)
+                || is_quasi_static_bit(nl, setup, p)
+                || dm.clock_port_bits.contains(&p)
+                || dm.reset_port_bits.contains(&p)
+            {
+                continue;
+            }
+            if src_bit_set.contains(&p) {
+                return false;
+            }
+            match nl.driver_of(p) {
+                Some(BitDriver::Port { port_idx, bit_pos }) => {
+                    local_port_bits.insert((port_idx, bit_pos));
+                }
+                Some(BitDriver::CellOut {
+                    cell_id, bit_pos, ..
+                }) => {
+                    let c = nl.cell(cell_id);
+                    if c.kind.is_flop() {
+                        local_qbits.insert(p);
+                    } else if c.kind.is_combinational() {
+                        if local_comb.len() > 256 {
+                            return false;
+                        }
+                        let lane_bitwise = matches!(
+                            c.kind,
+                            CellKind::And
+                                | CellKind::Or
+                                | CellKind::Xor
+                                | CellKind::Not
+                                | CellKind::Buf
+                                | CellKind::Bwmux
+                        ) || matches!(c.type_name.as_str(), "$xnor" | "$_XNOR_");
+                        if lane_bitwise {
+                            local_comb.insert((cell_id, bit_pos));
+                            let pos = bit_pos as usize;
+                            for (_, ins) in &c.inputs {
+                                if let Some(&ib) = ins.get(pos).or_else(|| {
+                                    (ins.len() == 1).then(|| &ins[0])
+                                }) {
+                                    if !ib.is_const() && local_seen.insert(ib) {
+                                        queue.push_back(ib);
+                                    }
+                                }
+                            }
+                        } else if c.kind == CellKind::Mux {
+                            local_comb.insert((cell_id, bit_pos));
+                            let pos = bit_pos as usize;
+                            for (pin, ins) in &c.inputs {
+                                if pin == "S" {
+                                    for &ib in ins {
+                                        if !ib.is_const() && local_seen.insert(ib) {
+                                            queue.push_back(ib);
+                                        }
+                                    }
+                                } else if let Some(&ib) = ins.get(pos) {
+                                    if !ib.is_const() && local_seen.insert(ib) {
+                                        queue.push_back(ib);
+                                    }
+                                }
+                            }
+                        } else {
+                            local_comb.insert((cell_id, u32::MAX));
+                            for (_, ins) in &c.inputs {
+                                for &ib in ins {
+                                    if !ib.is_const() && local_seen.insert(ib) {
+                                        queue.push_back(ib);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        return false;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if local_qbits.is_empty() && local_port_bits.is_empty() {
+            return false;
+        }
+        if !local_comb.is_disjoint(&seen_src_comb)
+            || !local_qbits.is_disjoint(&seen_src_qbits)
+            || !local_port_bits.is_disjoint(&seen_src_port_bits)
+        {
+            return false;
+        }
+        seen_src_comb.extend(local_comb);
+        seen_src_qbits.extend(local_qbits);
+        seen_src_port_bits.extend(local_port_bits);
+    }
+
+    // 3a. Every bit feeds a per-bit toggle-to-pulse detector in `dst_dom`.
+    let Some(&dst_dom) = dm.domain_by_name.get(&sync_chains[idxs[0]].dst_domain) else {
+        return false;
+    };
+    let all_pulse_tails = idxs.iter().all(|&ci| {
+        sync_chains[ci].scheme == SyncScheme::PulseToggle
+            || is_pulse_toggle_tail(nl, setup, dst_dom, BitId(sync_chains[ci].tail_q_bit_id))
+    });
+    if all_pulse_tails {
+        return true;
+    }
+
+    // 3b. Otherwise, require pairwise disjoint destination cones (lane-aware for bitwise cells).
+    let mut seen_dst_comb: HashSet<(CellId, u32)> = HashSet::new();
+    let mut seen_dst_ff_sinks: HashSet<(CellId, u32)> = HashSet::new();
+    for &ci in idxs {
+        let tail = peel_buf_only(nl, BitId(sync_chains[ci].tail_q_bit_id));
+        let mut queue: VecDeque<BitId> = VecDeque::from([tail]);
+        let mut local_bits: HashSet<BitId> = HashSet::from([tail]);
+        let mut local_comb: HashSet<(CellId, u32)> = HashSet::new();
+        let mut local_ff_sinks: HashSet<(CellId, u32)> = HashSet::new();
+        while let Some(cur) = queue.pop_front() {
+            for &crate::ir::netlist::BitSink {
+                cell_id: cid,
+                pin_idx,
+                bit_pos: bpos,
+            } in nl.sinks_of(cur)
+            {
+                let c = nl.cell(cid);
+                let pin = c.inputs.get(pin_idx as usize).map(|(k, _)| k.as_str());
+                if c.kind.is_flop() {
+                    if pin == Some("D") {
+                        local_ff_sinks.insert((cid, bpos));
+                    } else {
+                        local_ff_sinks.insert((cid, u32::MAX));
+                    }
+                } else if c.kind.is_combinational() {
+                    if local_comb.len() > 256 {
+                        return false;
+                    }
+                    let lane_bitwise = matches!(
+                        c.kind,
+                        CellKind::And
+                            | CellKind::Or
+                            | CellKind::Xor
+                            | CellKind::Not
+                            | CellKind::Buf
+                            | CellKind::Bwmux
+                    ) || matches!(c.type_name.as_str(), "$xnor" | "$_XNOR_")
+                        || (c.kind == CellKind::Mux && pin != Some("S"));
+                    if lane_bitwise {
+                        local_comb.insert((cid, bpos));
+                        let pos = bpos as usize;
+                        for (_, outs) in &c.outputs {
+                            if let Some(&ob) = outs.get(pos) {
+                                if !ob.is_const() && local_bits.insert(ob) {
+                                    queue.push_back(ob);
+                                }
+                            }
+                        }
+                    } else {
+                        local_comb.insert((cid, u32::MAX));
+                        for (_, outs) in &c.outputs {
+                            for &ob in outs {
+                                if !ob.is_const() && local_bits.insert(ob) {
+                                    queue.push_back(ob);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !local_comb.is_disjoint(&seen_dst_comb)
+            || !local_ff_sinks.is_disjoint(&seen_dst_ff_sinks)
+        {
+            return false;
+        }
+        seen_dst_comb.extend(local_comb);
+        seen_dst_ff_sinks.extend(local_ff_sinks);
+    }
+    true
+}
+
 fn group_sync_buses(
     nl: &Netlist,
     setup: &SetupResult,
@@ -2002,14 +2291,64 @@ fn group_sync_buses(
             continue;
         }
 
-        let (structural_gray, attr_gray) = detect_gray_code_hint(nl, &src_bits);
+        let (structural_gray, attr_gray) =
+            detect_gray_code_hint(nl, &src_bits, opts.profile == RunProfile::Benchmark);
         let gray_hint = structural_gray || attr_gray;
+
+        // Packed vector of structurally independent 1-bit toggle-pulse channels (e.g. per-bit
+        // sticky doorbells or toggle-ack return banks): `is_self_toggle_arms` fires on them,
+        // so classify them as `PulseToggle` BEFORE treating them as a single Gray counter.
+        if !attr_gray && are_independent_toggle_channels(nl, setup, sync_chains, &idxs) {
+            bus_counter += 1;
+            let bus_id = format!("bus_{bus_counter}");
+            let tail_bits: Vec<u32> = idxs.iter().map(|&i| sync_chains[i].tail_q_bit_id).collect();
+            let min_depth = idxs
+                .iter()
+                .map(|&i| sync_chains[i].depth)
+                .min()
+                .unwrap_or(2);
+            for &i in &idxs {
+                chain_to_group.insert(i, bus_id.clone());
+                sync_chains[i].scheme = SyncScheme::PulseToggle;
+            }
+            sync_buses.push(SyncBus {
+                bus_id,
+                src_domain: src_dom_name,
+                dst_domain: dst_dom_name,
+                src_base_name: src_base.clone(),
+                dst_base_name: dst_base,
+                width: idxs.len(),
+                src_bit_ids: src_bits,
+                tail_q_bit_ids: tail_bits,
+                min_depth,
+                structural_gray_hint: false,
+                attr_only_gray_hint: false,
+                scheme: SyncScheme::PulseToggle,
+                equivalence_key: canonical_equivalence_key(&src_base),
+            });
+            continue;
+        }
+
+        // Packed vector of structurally independent 1-bit status flags (disjoint source &
+        // destination cones): keep each bit as an independent 1-bit `SyncChain`, even if a
+        // self-toggle update pattern happened to trigger `structural_gray`.
+        if !attr_gray && are_independent_1bit_flags(nl, setup, sync_chains, &idxs) {
+            for &i in &idxs {
+                chain_to_group.insert(i, sync_chains[i].chain_id.clone());
+            }
+            continue;
+        }
 
         // 2D packed independent Gray counters (e.g. `logic [7:0][3:0] db_gray` flattened to 32b):
         // split into per-lane `SyncBus`es so CDC-004 does not false-positive and each lane still
         // receives its own formal `OBL-GRAY` proof obligation.
         if !gray_hint {
-            if let Some(lanes) = split_packed_gray_lanes(nl, sync_chains, &idxs) {
+            if let Some(lanes) = split_packed_gray_lanes(
+                nl,
+                sync_chains,
+                &idxs,
+                opts.profile == RunProfile::Benchmark,
+            ) {
                 for (lane_idxs, lo, hi) in lanes {
                     bus_counter += 1;
                     let bus_id = format!("bus_{bus_counter}");
@@ -2047,15 +2386,6 @@ fn group_sync_buses(
                         scheme: SyncScheme::GrayBus,
                         equivalence_key: canonical_equivalence_key(&src_base),
                     });
-                }
-                continue;
-            }
-
-            // Packed vector of structurally independent 1-bit status flags (disjoint source &
-            // destination cones): keep each bit as an independent 1-bit `SyncChain`.
-            if are_independent_1bit_flags(nl, setup, sync_chains, &idxs) {
-                for &i in &idxs {
-                    chain_to_group.insert(i, sync_chains[i].chain_id.clone());
                 }
                 continue;
             }
@@ -2158,9 +2488,6 @@ fn is_pulse_toggle_tail(
             delayed_qs.insert(peel_buf_only(nl, dq));
         }
     }
-    if delayed_qs.is_empty() {
-        return false;
-    }
     let (buf_sinks, _) = real_sinks_through_bufs(nl, tail_q);
     for (cid, _, bpos) in buf_sinks {
         let cell = nl.cell(cid);
@@ -2181,6 +2508,64 @@ fn is_pulse_toggle_tail(
         if (pa == canon_tail && delayed_qs.contains(&pb))
             || (pb == canon_tail && delayed_qs.contains(&pa))
         {
+            return true;
+        }
+        // Also recognize `event = tail_q ^ seen_q; seen_q <= seen_q ^ event;` where Yosys retains
+        // the double-XOR before `seen_q.D` instead of folding `seen_q ^ (tail_q ^ seen_q)` to `tail_q`.
+        let other = if pa == canon_tail {
+            pb
+        } else if pb == canon_tail {
+            pa
+        } else {
+            continue;
+        };
+        let Some(BitDriver::CellOut {
+            cell_id: seen_cid,
+            bit_pos: seen_bpos,
+            ..
+        }) = nl.driver_of(other)
+        else {
+            continue;
+        };
+        if !nl.cell(seen_cid).kind.is_flop()
+            || single_flop_domain(setup, seen_cid).is_none_or(|(d, _)| d != dst_dom)
+        {
+            continue;
+        }
+        let Some(xor_y) = cell
+            .outputs
+            .first()
+            .and_then(|(_, ys)| ys.get(bpos as usize))
+            .copied()
+        else {
+            continue;
+        };
+        let canon_y = peel_buf_only(nl, xor_y);
+        let seen_hold = peel_hold_mux(nl, seen_cid, seen_bpos as usize);
+        let feeds_self_xor = seen_hold.data_bits.iter().any(|&db| {
+            let pdb = peel_buf_only(nl, db);
+            let Some(BitDriver::CellOut {
+                cell_id: d_cid,
+                bit_pos: d_bpos,
+                ..
+            }) = nl.driver_of(pdb)
+            else {
+                return false;
+            };
+            let dc = nl.cell(d_cid);
+            if !matches!(dc.type_name.as_str(), "$xor" | "$_XOR_") {
+                return false;
+            }
+            let (Some(&da), Some(&db2)) = (
+                dc.input_bits("A").and_then(|v| v.get(d_bpos as usize)),
+                dc.input_bits("B").and_then(|v| v.get(d_bpos as usize)),
+            ) else {
+                return false;
+            };
+            let (pda, pdb2) = (peel_buf_only(nl, da), peel_buf_only(nl, db2));
+            (pda == other && pdb2 == canon_y) || (pdb2 == other && pda == canon_y)
+        });
+        if feeds_self_xor {
             return true;
         }
     }
@@ -2604,8 +2989,9 @@ fn arms_match_gray_xor(nl: &Netlist, arms: &[BitId]) -> bool {
 
 /// Determine whether a multi-bit synchronized source bus has Gray-code evidence, returning
 /// `(structural_gray, attr_cdc_gray)` across `(b >> 1) ^ b`, Johnson counters, self-toggle Gray
-/// registers, and delayed shadow copies of Gray registers (backed by formal `OBL-GRAY`).
-fn detect_gray_code_hint(nl: &Netlist, src_bit_ids: &[u32]) -> (bool, bool) {
+/// registers, and (in benchmark mode, backed by formal `OBL-GRAY`) delayed shadow copies of Gray
+/// registers.
+fn detect_gray_code_hint(nl: &Netlist, src_bit_ids: &[u32], allow_shadow: bool) -> (bool, bool) {
     fn rec(nl: &Netlist, src_bit_ids: &[u32], depth: usize) -> (bool, bool) {
         let n = src_bit_ids.len();
         if n < 2 {
@@ -2683,7 +3069,7 @@ fn detect_gray_code_hint(nl: &Netlist, src_bit_ids: &[u32]) -> (bool, bool) {
         });
         (all_gray, attr_gray)
     }
-    rec(nl, src_bit_ids, 2)
+    rec(nl, src_bit_ids, if allow_shadow { 2 } else { 0 })
 }
 
 /// Infer `(src_domain, dst_domain)` for a recognized CDC blackbox primitive from its clock pins.

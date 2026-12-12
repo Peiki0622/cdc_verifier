@@ -765,3 +765,313 @@ fn period_free_pulse_obligation_emits_no_clock_ratio_assumptions() {
         "period-free pulse harness must not constrain clock ratio:\n{harness_sv}"
     );
 }
+
+#[test]
+fn independent_toggle_pulse_bank_skips_gray_while_correlated_toggle_keeps_gray() {
+    use cdc_verifier::formal::obligations::{generate_obligations, ObligationOptions};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let indep_sv = tmp.path().join("indep_doorbell.sv");
+    fs::write(
+        &indep_sv,
+        r#"
+module indep_doorbell #(parameter int W = 4) (
+    input  logic         src_clk,
+    input  logic         src_rst_n,
+    input  logic [W-1:0] ring,
+    input  logic         dst_clk,
+    input  logic         dst_rst_n,
+    input  logic [W-1:0] clr,
+    output logic [W-1:0] status,
+    output logic         irq_out
+);
+    logic [W-1:0] toggle_q, pending_q, ack_s1_q, ack_s2_q;
+    logic [W-1:0] sync_s1_q, sync_s2_q, seen_q, status_q;
+    logic         irq_q;
+    wire [W-1:0] source_busy = toggle_q ^ ack_s2_q;
+    wire [W-1:0] source_fire = ~source_busy & (pending_q | ring);
+    wire [W-1:0] event_seen  = sync_s2_q ^ seen_q;
+    wire [W-1:0] status_next = (status_q & ~clr) | event_seen;
+
+    always_ff @(posedge src_clk or negedge src_rst_n) begin
+        if (!src_rst_n) begin
+            toggle_q  <= '0;
+            pending_q <= '0;
+            ack_s1_q  <= '0;
+            ack_s2_q  <= '0;
+        end else begin
+            ack_s1_q  <= seen_q;
+            ack_s2_q  <= ack_s1_q;
+            toggle_q  <= toggle_q ^ source_fire;
+            pending_q <= (source_busy & (pending_q | ring)) | (~source_busy & (pending_q & ring));
+        end
+    end
+
+    always_ff @(posedge dst_clk or negedge dst_rst_n) begin
+        if (!dst_rst_n) begin
+            sync_s1_q <= '0;
+            sync_s2_q <= '0;
+            seen_q    <= '0;
+            status_q  <= '0;
+            irq_q     <= 1'b0;
+        end else begin
+            sync_s1_q <= toggle_q;
+            sync_s2_q <= sync_s1_q;
+            seen_q    <= seen_q ^ event_seen;
+            status_q  <= status_next;
+            irq_q     <= |status_next;
+        end
+    end
+
+    assign status  = status_q;
+    assign irq_out = irq_q;
+endmodule
+"#,
+    )
+    .unwrap();
+
+    let sdc = SdcConstraints::parse(
+        "create_clock -name src_clk -period 10.0 [get_ports src_clk]\n\
+         create_clock -name dst_clk -period 13.0 [get_ports dst_clk]\n\
+         set_clock_groups -asynchronous -group {src_clk} -group {dst_clk}\n\
+         set_input_delay -clock src_clk 1.0 [get_ports {src_rst_n ring*}]\n\
+         set_input_delay -clock dst_clk 1.0 [get_ports {dst_rst_n clr*}]\n\
+         set_output_delay -clock dst_clk 1.0 [get_ports {status* irq_out}]\n",
+    )
+    .unwrap();
+
+    let out = run_lint(
+        &LintRequest {
+            top: Some("indep_doorbell".into()),
+            rtl_files: vec![indep_sv],
+            sdc: Some(sdc.clone()),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        out.report.verdict,
+        Verdict::Pass,
+        "independent toggle-pulse bank must pass lint without CDC-004/CDC-006: {:?}",
+        out.report.findings
+    );
+    let obls = generate_obligations(
+        &out.netlist,
+        &out.setup,
+        &out.plan,
+        ObligationOptions::default(),
+    );
+    assert!(
+        !obls.iter().any(|o| o.kind == ObligationKind::Gray),
+        "independent toggle-pulse bank must not emit OBL-GRAY obligations: {obls:?}"
+    );
+
+    // Correlated self-toggle bus (bit 1 depends on bit 0) must still require OBL-GRAY.
+    let corr_sv = tmp.path().join("corr_toggle.sv");
+    fs::write(
+        &corr_sv,
+        r#"
+module corr_toggle (
+    input  logic       src_clk,
+    input  logic       src_rst_n,
+    input  logic       en,
+    input  logic       dst_clk,
+    input  logic       dst_rst_n,
+    output logic [3:0] out_q
+);
+    logic [3:0] q, s1, s2;
+    wire [3:0] mask = {en & q[2], en & q[1], en & q[0], en};
+    always_ff @(posedge src_clk or negedge src_rst_n) begin
+        if (!src_rst_n) q <= 4'd0;
+        else            q <= q ^ mask;
+    end
+    always_ff @(posedge dst_clk or negedge dst_rst_n) begin
+        if (!dst_rst_n) begin s1 <= 4'd0; s2 <= 4'd0; end
+        else            begin s1 <= q; s2 <= s1; end
+    end
+    assign out_q = s2;
+endmodule
+"#,
+    )
+    .unwrap();
+    let sdc2 = SdcConstraints::parse(
+        "create_clock -name src_clk -period 10.0 [get_ports src_clk]\n\
+         create_clock -name dst_clk -period 13.0 [get_ports dst_clk]\n\
+         set_clock_groups -asynchronous -group {src_clk} -group {dst_clk}\n\
+         set_input_delay -clock src_clk 1.0 [get_ports {src_rst_n en}]\n\
+         set_input_delay -clock dst_clk 1.0 [get_ports {dst_rst_n}]\n\
+         set_output_delay -clock dst_clk 1.0 [get_ports {out_q*}]\n",
+    )
+    .unwrap();
+    let out2 = run_lint(
+        &LintRequest {
+            top: Some("corr_toggle".into()),
+            rtl_files: vec![corr_sv],
+            sdc: Some(sdc2),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let obls2 = generate_obligations(
+        &out2.netlist,
+        &out2.setup,
+        &out2.plan,
+        ObligationOptions::default(),
+    );
+    assert!(
+        obls2.iter().any(|o| o.kind == ObligationKind::Gray),
+        "correlated self-toggle bus must retain OBL-GRAY obligation"
+    );
+}
+
+#[test]
+fn fifo_pairing_rejects_unrelated_unit_gray_pointers() {
+    use cdc_verifier::formal::obligations::{generate_obligations, ObligationOptions};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let sv_path = tmp.path().join("batch_vs_record_fifo.sv");
+    fs::write(
+        &sv_path,
+        r#"
+module batch_vs_record_fifo (
+    input  logic       ev_clk,
+    input  logic       ev_rst_n,
+    input  logic [1:0] ev_mask,
+    input  logic [7:0] ev_data,
+    input  logic       rd_clk,
+    input  logic       rd_rst_n,
+    input  logic       rd_ready,
+    output logic       rd_valid,
+    output logic [7:0] rd_data
+);
+    function automatic logic [3:0] b2g(input logic [3:0] b);
+        return b ^ (b >> 1);
+    endfunction
+    function automatic logic [3:0] g2b(input logic [3:0] g);
+        logic [3:0] b;
+        b[3] = g[3];
+        b[2] = b[3] ^ g[2];
+        b[1] = b[2] ^ g[1];
+        b[0] = b[1] ^ g[0];
+        return b;
+    endfunction
+
+    logic [3:0] wr_record_ptr, wr_batch_ptr, wr_batch_gray;
+    logic [3:0] rd_record_gray_s1, rd_record_gray_s2;
+    logic [7:0] batch_data_mem [0:7];
+    logic [1:0] batch_cnt_mem  [0:7];
+
+    wire [3:0] rd_record_ptr_ev = g2b(rd_record_gray_s2);
+    wire [3:0] used_records     = wr_record_ptr - rd_record_ptr_ev;
+    wire [1:0] req_cnt          = {1'b0, ev_mask[0]} + {1'b0, ev_mask[1]};
+    wire       can_accept       = (req_cnt != 2'd0) && ({1'b0, used_records} + {3'd0, req_cnt} <= 5'd8);
+
+    logic [3:0] wr_batch_gray_s1, wr_batch_gray_s2;
+    logic [3:0] rd_batch_ptr, rd_record_ptr, rd_record_gray;
+    logic [1:0] rd_rem_q;
+    logic [7:0] rd_data_q;
+    logic       rd_valid_q;
+
+    always_ff @(posedge ev_clk or negedge ev_rst_n) begin
+        if (!ev_rst_n) begin
+            rd_record_gray_s1 <= 4'd0;
+            rd_record_gray_s2 <= 4'd0;
+            wr_record_ptr     <= 4'd0;
+            wr_batch_ptr      <= 4'd0;
+            wr_batch_gray     <= 4'd0;
+        end else begin
+            rd_record_gray_s1 <= rd_record_gray;
+            rd_record_gray_s2 <= rd_record_gray_s1;
+            if (can_accept) begin
+                batch_data_mem[wr_batch_ptr[2:0]] <= ev_data;
+                batch_cnt_mem[wr_batch_ptr[2:0]]  <= req_cnt;
+                wr_record_ptr <= wr_record_ptr + {2'd0, req_cnt};
+                wr_batch_ptr  <= wr_batch_ptr + 4'd1;
+                wr_batch_gray <= b2g(wr_batch_ptr + 4'd1);
+            end
+        end
+    end
+
+    wire [3:0] wr_batch_ptr_rd = g2b(wr_batch_gray_s2);
+    wire       batch_avail     = (wr_batch_ptr_rd != rd_batch_ptr);
+
+    always_ff @(posedge rd_clk or negedge rd_rst_n) begin
+        if (!rd_rst_n) begin
+            wr_batch_gray_s1 <= 4'd0;
+            wr_batch_gray_s2 <= 4'd0;
+            rd_batch_ptr     <= 4'd0;
+            rd_record_ptr    <= 4'd0;
+            rd_record_gray   <= 4'd0;
+            rd_rem_q         <= 2'd0;
+            rd_data_q        <= 8'd0;
+            rd_valid_q       <= 1'b0;
+        end else begin
+            wr_batch_gray_s1 <= wr_batch_gray;
+            wr_batch_gray_s2 <= wr_batch_gray_s1;
+            if (rd_valid_q && rd_ready) begin
+                rd_record_ptr  <= rd_record_ptr + 4'd1;
+                rd_record_gray <= b2g(rd_record_ptr + 4'd1);
+                if (rd_rem_q > 2'd1) begin
+                    rd_rem_q <= rd_rem_q - 2'd1;
+                end else begin
+                    rd_batch_ptr <= rd_batch_ptr + 4'd1;
+                    rd_valid_q   <= 1'b0;
+                end
+            end else if (!rd_valid_q && batch_avail) begin
+                rd_data_q  <= batch_data_mem[rd_batch_ptr[2:0]];
+                rd_rem_q   <= batch_cnt_mem[rd_batch_ptr[2:0]];
+                rd_valid_q <= 1'b1;
+            end
+        end
+    end
+
+    assign rd_valid = rd_valid_q;
+    assign rd_data  = rd_data_q;
+endmodule
+"#,
+    )
+    .unwrap();
+
+    let sdc = SdcConstraints::parse(
+        "create_clock -name ev_clk -period 10.0 [get_ports ev_clk]\n\
+         create_clock -name rd_clk -period 13.0 [get_ports rd_clk]\n\
+         set_clock_groups -asynchronous -group {ev_clk} -group {rd_clk}\n\
+         set_input_delay -clock ev_clk 1.0 [get_ports {ev_rst_n ev_mask* ev_data*}]\n\
+         set_input_delay -clock rd_clk 1.0 [get_ports {rd_rst_n rd_ready}]\n\
+         set_output_delay -clock rd_clk 1.0 [get_ports {rd_valid rd_data*}]\n",
+    )
+    .unwrap();
+
+    let out = run_lint(
+        &LintRequest {
+            top: Some("batch_vs_record_fifo".into()),
+            rtl_files: vec![sv_path],
+            sdc: Some(sdc),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let obls = generate_obligations(
+        &out.netlist,
+        &out.setup,
+        &out.plan,
+        ObligationOptions::default(),
+    );
+    assert!(
+        obls.iter().filter(|o| o.kind == ObligationKind::Gray).count() >= 2,
+        "both Gray pointers must still receive OBL-GRAY: {obls:?}"
+    );
+    assert!(
+        !obls.iter().any(|o| o.kind == ObligationKind::Fifo),
+        "unrelated-unit wr_batch_gray vs rd_record_gray must not be paired as OBL-FIFO: {obls:?}"
+    );
+}
