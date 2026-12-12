@@ -1882,7 +1882,17 @@ fn conj_clean_mask_bit_budget(
                     DomSet::empty()
                 }
             } else {
-                conj_clean_mask_slice(nl, bits, dst_dom, syncs, fast_masks, q, f1, depth - 1)
+                conj_clean_mask_slice_budget(
+                    nl,
+                    bits,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    q,
+                    f1,
+                    depth - 1,
+                    flop_budget,
+                )
             }
         };
         if take_union {
@@ -2060,7 +2070,7 @@ fn conj_clean_mask_bit_budget(
                 return DomSet::empty();
             };
             if let Some(sv) = crate::setup::reset_tree::eval_const_bit(nl, sb) {
-                return conj_clean_mask_bit(
+                return conj_clean_mask_bit_budget(
                     nl,
                     if sv { bb } else { ab },
                     dst_dom,
@@ -2069,6 +2079,7 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
             }
             let pa = peel_buf_only(nl, ab);
@@ -2077,7 +2088,7 @@ fn conj_clean_mask_bit_budget(
             // arms under an outer mux; treat `mux(1'bx, B, S)` transparently as `B` (and
             // symmetrically `mux(A, 1'bx, S)` as `A`).
             if pa == BitId::CONST_X && pb != BitId::CONST_X && pb != BitId::CONST_Z {
-                return conj_clean_mask_bit(
+                return conj_clean_mask_bit_budget(
                     nl,
                     bb,
                     dst_dom,
@@ -2086,10 +2097,11 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
             }
             if pb == BitId::CONST_X && pa != BitId::CONST_X && pa != BitId::CONST_Z {
-                return conj_clean_mask_bit(
+                return conj_clean_mask_bit_budget(
                     nl,
                     ab,
                     dst_dom,
@@ -2098,6 +2110,7 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
             }
             let target_const = if force_one {
@@ -2107,7 +2120,7 @@ fn conj_clean_mask_bit_budget(
             };
             if pa == target_const && pb != target_const {
                 // `S ? B : target` -> forcing `S == 0` OR forcing `B == target` achieves `target`
-                let ms = conj_clean_mask_bit(
+                let ms = conj_clean_mask_bit_budget(
                     nl,
                     sb,
                     dst_dom,
@@ -2116,8 +2129,9 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     false,
                     depth - 1,
+                    flop_budget,
                 );
-                let mb = conj_clean_mask_bit(
+                let mb = conj_clean_mask_bit_budget(
                     nl,
                     bb,
                     dst_dom,
@@ -2126,12 +2140,13 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
                 return ms.union_with(&mb);
             }
             if pb == target_const && pa != target_const {
                 // `S ? target : A` -> forcing `S == 1` OR forcing `A == target` achieves `target`
-                let ms = conj_clean_mask_bit(
+                let ms = conj_clean_mask_bit_budget(
                     nl,
                     sb,
                     dst_dom,
@@ -2140,8 +2155,9 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     true,
                     depth - 1,
+                    flop_budget,
                 );
-                let ma = conj_clean_mask_bit(
+                let ma = conj_clean_mask_bit_budget(
                     nl,
                     ab,
                     dst_dom,
@@ -2150,13 +2166,14 @@ fn conj_clean_mask_bit_budget(
                     mask_qual_names,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
                 return ms.union_with(&ma);
             }
             // Non-constant branches: both A and B must be forced to `target`
             let mut qa = BTreeMap::new();
             let mut qb = BTreeMap::new();
-            let ma = conj_clean_mask_bit(
+            let ma = conj_clean_mask_bit_budget(
                 nl,
                 ab,
                 dst_dom,
@@ -2165,11 +2182,12 @@ fn conj_clean_mask_bit_budget(
                 &mut qa,
                 force_one,
                 depth - 1,
+                flop_budget,
             );
             if ma.is_empty() {
                 return DomSet::empty();
             }
-            let mb = conj_clean_mask_bit(
+            let mb = conj_clean_mask_bit_budget(
                 nl,
                 bb,
                 dst_dom,
@@ -2178,6 +2196,7 @@ fn conj_clean_mask_bit_budget(
                 &mut qb,
                 force_one,
                 depth - 1,
+                flop_budget,
             );
             intersect_mask_qualifiers(ma, qa, mb, qb, mask_qual_names)
         }
@@ -2205,7 +2224,7 @@ fn conj_clean_mask_bit_budget(
             let pa = peel_buf_only(nl, ab);
             if pa != target_const && pa != BitId::CONST_X {
                 let mut qa = BTreeMap::new();
-                let ma = conj_clean_mask_bit(
+                let ma = conj_clean_mask_bit_budget(
                     nl,
                     ab,
                     dst_dom,
@@ -2214,6 +2233,7 @@ fn conj_clean_mask_bit_budget(
                     &mut qa,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
                 if ma.is_empty() {
                     return DomSet::empty();
@@ -2227,7 +2247,7 @@ fn conj_clean_mask_bit_budget(
                     continue;
                 }
                 let mut ql = BTreeMap::new();
-                let ms = conj_clean_mask_bit(
+                let ms = conj_clean_mask_bit_budget(
                     nl,
                     sb,
                     dst_dom,
@@ -2236,8 +2256,9 @@ fn conj_clean_mask_bit_budget(
                     &mut ql,
                     false,
                     depth - 1,
+                    flop_budget,
                 );
-                let mb = conj_clean_mask_bit(
+                let mb = conj_clean_mask_bit_budget(
                     nl,
                     bb,
                     dst_dom,
@@ -2246,6 +2267,7 @@ fn conj_clean_mask_bit_budget(
                     &mut ql,
                     force_one,
                     depth - 1,
+                    flop_budget,
                 );
                 let ml = ms.union_with(&mb);
                 if ml.is_empty() {
@@ -2504,8 +2526,33 @@ fn conj_clean_mask_slice(
     force_one: bool,
     depth: usize,
 ) -> DomSet {
+    conj_clean_mask_slice_budget(
+        nl,
+        bits,
+        dst_dom,
+        syncs,
+        fast_masks,
+        mask_qual_names,
+        force_one,
+        depth,
+        1,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn conj_clean_mask_slice_budget(
+    nl: &Netlist,
+    bits: &[BitId],
+    dst_dom: DomainId,
+    syncs: &SyncDetectionResult,
+    fast_masks: &UnsyncDomainMasks,
+    mask_qual_names: &mut BTreeMap<DomainId, BTreeSet<String>>,
+    force_one: bool,
+    depth: usize,
+    flop_budget: usize,
+) -> DomSet {
     if bits.len() == 1 {
-        conj_clean_mask_bit(
+        conj_clean_mask_bit_budget(
             nl,
             bits[0],
             dst_dom,
@@ -2514,6 +2561,7 @@ fn conj_clean_mask_slice(
             mask_qual_names,
             force_one,
             depth,
+            flop_budget,
         )
     } else {
         collect_clean_mask_qualifiers(nl, bits, dst_dom, syncs, fast_masks, mask_qual_names)

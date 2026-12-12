@@ -7153,4 +7153,49 @@ endmodule
         "2-bit binary counter must still emit CDC-004: {:?}",
         p_pp_bad.hard_violations
     );
+
+    // Regression: mutually-referencing FSM flops through mux/logic_and must respect flop_budget
+    // and never trigger infinite recursion / stack overflow in eval_fsm_leave_reset_mask.
+    let mutual_fsm_sv = r#"
+module mutual_fsm_no_stack_overflow (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       push,
+    input  logic [7:0] din,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       local_go,
+    output logic       out_bit
+);
+    logic [7:0] data_a;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) data_a <= 8'd0;
+        else if (push) data_a <= din;
+    end
+    logic st_a, st_b, out_q;
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            st_a  <= 1'b0;
+            st_b  <= 1'b0;
+            out_q <= 1'b0;
+        end else begin
+            st_a <= st_b ? local_go : (!st_a && local_go);
+            st_b <= st_a ? 1'b1 : (local_go && st_b);
+            if (st_a && st_b) out_q <= data_a[0];
+        end
+    end
+    assign out_bit = out_q;
+endmodule
+"#;
+    let (p_mut, _) = run_inline_structural(
+        "mutual_fsm_no_stack_overflow",
+        mutual_fsm_sv,
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_mut.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "mutually-referencing unguarded local FSM flops must terminate without stack overflow and emit CDC-001: {:?}",
+        p_mut.hard_violations
+    );
 }
