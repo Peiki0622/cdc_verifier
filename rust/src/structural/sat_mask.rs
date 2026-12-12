@@ -23,7 +23,8 @@ use crate::structural::sync_detect::{peel_buf_only, SyncDetectionResult};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 const MAX_CONE_CELLS: usize = 2048;
-const MAX_SAT_CONFLICTS: usize = 4096;
+const MAX_SAT_CONFLICTS: usize = 512;
+const MAX_SAT_DECISIONS: usize = 2048;
 
 /// Literal encoding: `(var_idx << 1) | sign`, where `var_idx >= 1`, `sign = 0` is positive,
 /// `sign = 1` is negated. Variable `0` is reserved for constant FALSE (`LIT_FALSE = 0`, `LIT_TRUE = 1`).
@@ -343,6 +344,7 @@ impl MiniSat {
             return SatOutcome::Unsat;
         }
         let mut conflicts = 0usize;
+        let mut decisions = 0usize;
         loop {
             if let Some(confl) = self.propagate() {
                 if self.trail_lim.is_empty() {
@@ -369,6 +371,10 @@ impl MiniSat {
                     self.enqueue(assert_lit, Some(cid));
                 }
             } else {
+                decisions += 1;
+                if decisions > MAX_SAT_DECISIONS {
+                    return SatOutcome::Unknown;
+                }
                 let Some(v) = self.pick_branch_var() else {
                     return SatOutcome::Sat;
                 };

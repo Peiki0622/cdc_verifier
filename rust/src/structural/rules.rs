@@ -570,6 +570,7 @@ fn analyze_flop_chunk(
     // `(ctrl_bit, outer_guards, src_dom, leaf_bit) -> Some(qualifiers)` if masked, else `None`.
     let mut sat_mask_cache: HashMap<(BitId, Vec<(BitId, bool)>, DomainId, BitId), Option<Vec<String>>> =
         HashMap::new();
+    let mut sat_queries_left: usize = 512;
 
     for &dst_cid in flop_chunk {
         let Some((dst_dom, dst_edge)) = single_flop_domain(setup, dst_cid) else {
@@ -716,9 +717,13 @@ fn analyze_flop_chunk(
                         .push(fs.leaf_bit);
                 }
                 for ((ctrl_bit, raw_guards, src_dom), mut leaves) in unmasked_groups {
+                    if sat_queries_left == 0 {
+                        break;
+                    }
                     leaves.sort_by_key(|b| b.0);
                     leaves.dedup();
                     let leaf_set: HashSet<BitId> = leaves.iter().copied().collect();
+                    sat_queries_left = sat_queries_left.saturating_sub(1);
                     let batch_res = crate::structural::sat_mask::sat_prove_control_masked(
                         nl,
                         dst_dom,
@@ -729,7 +734,7 @@ fn analyze_flop_chunk(
                         syncs,
                         fast_masks,
                     );
-                    if batch_res.is_some() || leaves.len() == 1 {
+                    if batch_res.is_some() || leaves.len() == 1 || leaves.len() > 16 {
                         for lb in leaves {
                             sat_mask_cache.insert(
                                 (ctrl_bit, raw_guards.clone(), src_dom, lb),
@@ -737,9 +742,17 @@ fn analyze_flop_chunk(
                             );
                         }
                     } else {
-                        // Batch was SAT/Unknown with multiple leaves: check each leaf individually
-                        // so masked FIFOs are not blamed when a sibling FIFO from `src_dom` leaks.
+                        // Batch was SAT/Unknown with a small set of leaves: check each leaf
+                        // individually so masked FIFOs are not blamed when a sibling FIFO leaks.
                         for lb in leaves {
+                            if sat_queries_left == 0 {
+                                sat_mask_cache.insert(
+                                    (ctrl_bit, raw_guards.clone(), src_dom, lb),
+                                    None,
+                                );
+                                continue;
+                            }
+                            sat_queries_left = sat_queries_left.saturating_sub(1);
                             let single: HashSet<BitId> = std::iter::once(lb).collect();
                             let res = crate::structural::sat_mask::sat_prove_control_masked(
                                 nl,
