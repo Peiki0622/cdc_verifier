@@ -112,17 +112,67 @@ pub(crate) fn extract_cover_label(line: &str) -> Option<&str> {
     (!fallback.is_empty()).then_some(fallback)
 }
 
+/// Return `true` when `probed_json` contains any small writable `$mem_v2` with an asynchronous
+/// read port (`WR_PORTS > 0`, `SIZE <= 64`, `RD_CLK_ENABLE` has `'0'`). Under Yosys `multiclock on`
+/// (`clk2fflogic`), an unmapped async-read RAM whose `RD_DATA` feeds back combinationally into its
+/// own synchronous `WR_EN`/`WR_DATA` triggers a spurious `write_smt2` logic-loop error; lowering
+/// via `memory_map -formal` avoids the cell-level false cycle while preserving exact semantics.
+fn probed_json_has_small_async_read_ram(probed_json: &Value) -> bool {
+    let Some(modules) = probed_json.get("modules").and_then(Value::as_object) else {
+        return false;
+    };
+    for mval in modules.values() {
+        let Some(cells) = mval.get("cells").and_then(Value::as_object) else {
+            continue;
+        };
+        for cval in cells.values() {
+            if cval.get("type").and_then(Value::as_str) != Some("$mem_v2") {
+                continue;
+            }
+            let Some(params) = cval.get("parameters").and_then(Value::as_object) else {
+                continue;
+            };
+            let wr_ports = params
+                .get("WR_PORTS")
+                .and_then(Value::as_str)
+                .and_then(crate::ir::netlist::parse_yosys_bitstring_u64)
+                .unwrap_or(0);
+            let rd_ports = params
+                .get("RD_PORTS")
+                .and_then(Value::as_str)
+                .and_then(crate::ir::netlist::parse_yosys_bitstring_u64)
+                .unwrap_or(0);
+            let size = params
+                .get("SIZE")
+                .and_then(Value::as_str)
+                .and_then(crate::ir::netlist::parse_yosys_bitstring_u64)
+                .unwrap_or(0);
+            let rd_clk_en = params
+                .get("RD_CLK_ENABLE")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if wr_ports > 0 && rd_ports > 0 && size <= 64 && rd_clk_en.contains('0') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Shared Yosys frontend command block used across `task.sby` and `pdr.sby`.
-fn formal_frontend_cmds() -> String {
-    [
+fn formal_frontend_cmds(map_memories: bool) -> String {
+    let mut cmds = vec![
         format!("hierarchy -top {HARNESS_TOP}"),
         "proc".into(),
         "flatten".into(),
         "opt -fast".into(),
-        "opt_clean -purge".into(),
-        format!("prep -top {HARNESS_TOP}"),
-    ]
-    .join("\n")
+    ];
+    if map_memories {
+        cmds.push("memory_map -formal".into());
+    }
+    cmds.push("opt_clean -purge".into());
+    cmds.push(format!("prep -top {HARNESS_TOP}"));
+    cmds.join("\n")
 }
 
 #[derive(Debug, Clone)]
@@ -309,6 +359,7 @@ fn run_cover_without_dump(
     depth: usize,
     max_dur: Duration,
     deadline: Instant,
+    map_memories: bool,
 ) -> SbyRun {
     let Some(rem0) = deadline.checked_duration_since(Instant::now()) else {
         return SbyRun::failed(SbyStatus::Timeout, "global formal deadline reached".into());
@@ -327,7 +378,7 @@ fn run_cover_without_dump(
             .filter(|p| p.is_file())
             .or_else(|| resolve_binary(name))
     };
-    let (Some(yosys_bin), Some(smtbmc_bin)) = (sibling("yosys"), sibling("yosys-smtbmc")) else {
+    let (Some(yosys_bin), Some(smtbmc_bin)) = (sibling("yosys"), sibling("smtbmc").or_else(|| sibling("yosys-smtbmc"))) else {
         return run_sby_task(
             &abs_sby,
             solver.bin.as_deref(),
@@ -339,6 +390,11 @@ fn run_cover_without_dump(
     };
 
     let start = Instant::now();
+    let mem_map = if map_memories {
+        "memory_map -formal; "
+    } else {
+        ""
+    };
     let ys_script = format!(
         "read_json dut_probed.json; \
          read -formal -sv harness.sv; \
@@ -349,6 +405,7 @@ fn run_cover_without_dump(
          splitcells; \
          opt_clean -purge; \
          opt -fast; \
+         {mem_map}\
          opt_clean -purge; \
          prep -top {HARNESS_TOP}; \
          scc -select; simplemap; select -clear; \
@@ -560,8 +617,13 @@ fn derived_bmc_depth(opts: &FormalRunOptions, depth_hint: usize) -> Result<usize
     Ok(depth)
 }
 
-fn render_sby_file(solver: &str, bmc_depth: usize, prove_depth: usize) -> String {
-    let fe = formal_frontend_cmds();
+fn render_sby_file(
+    solver: &str,
+    bmc_depth: usize,
+    prove_depth: usize,
+    map_memories: bool,
+) -> String {
+    let fe = formal_frontend_cmds(map_memories);
     format!(
         "[tasks]\nbmc\ncover\nprove\n\n\
          [options]\nmulticlock on\n\
@@ -584,6 +646,7 @@ fn render_quiescent_pdr_sby(
     env_depth: usize,
     bmc_depth: usize,
     replay_depth: usize,
+    map_memories: bool,
 ) -> String {
     const BIT_LOWERING: [&str; 6] = [
         "memory_map -formal",
@@ -593,7 +656,7 @@ fn render_quiescent_pdr_sby(
         "setundef -undriven -anyseq",
         "opt_clean -purge",
     ];
-    let fe = formal_frontend_cmds();
+    let fe = formal_frontend_cmds(map_memories);
     let mut lowering = String::new();
     for task in ["env_cov", "pdr"] {
         for cmd in BIT_LOWERING {
@@ -692,7 +755,13 @@ fn run_quiescent_gray_pdr(
         probed_json,
         harness_sv,
         "pdr.sby",
-        &render_quiescent_pdr_sby(solver.name, bmc_depth.max(16), bmc_depth, replay_depth),
+        &render_quiescent_pdr_sby(
+            solver.name,
+            bmc_depth.max(16),
+            bmc_depth,
+            replay_depth,
+            probed_json_has_small_async_read_ram(probed_json),
+        ),
     )?;
     let env_path = work_dir.join("harness_env.sv");
     fs::write(&env_path, render_env_cover_harness(harness_sv))
@@ -829,7 +898,12 @@ fn run_single_attempt(
         probed_json,
         harness_sv,
         "task.sby",
-        &render_sby_file(solver.name, bmc_depth, 8),
+        &render_sby_file(
+            solver.name,
+            bmc_depth,
+            8,
+            probed_json_has_small_async_read_ram(probed_json),
+        ),
     )?;
 
     let Some(bmc_to) = task_timeout(timeout_sec.max(5), deadline) else {
@@ -854,7 +928,15 @@ fn run_single_attempt(
     }
 
     let per_dur = Duration::from_secs(timeout_sec.max(5));
-    let cover = run_cover_without_dump(sby_bin, work_dir, solver, bmc_depth, per_dur, deadline);
+    let cover = run_cover_without_dump(
+        sby_bin,
+        work_dir,
+        solver,
+        bmc_depth,
+        per_dur,
+        deadline,
+        probed_json_has_small_async_read_ram(probed_json),
+    );
     if cover.cover_hits == 0 {
         if allow_quiescent_pdr && cover.status == SbyStatus::Fail {
             return run_quiescent_gray_pdr(
@@ -956,12 +1038,25 @@ fn check_single_full_cone_cover(
         &exact_json,
         &harness_text,
         "task.sby",
-        &render_sby_file(solver.name, bmc_depth, 8),
+        &render_sby_file(
+            solver.name,
+            bmc_depth,
+            8,
+            probed_json_has_small_async_read_ram(&exact_json),
+        ),
     ) {
         return (SbyStatus::Error, false, err);
     }
     let per_to = Duration::from_secs(opts.timeout_sec.max(5));
-    let cov = run_cover_without_dump(sby_bin, w, solver, bmc_depth, per_to, deadline);
+    let cov = run_cover_without_dump(
+        sby_bin,
+        w,
+        solver,
+        bmc_depth,
+        per_to,
+        deadline,
+        probed_json_has_small_async_read_ram(&exact_json),
+    );
     let hit = matches!(cov.status, SbyStatus::Pass | SbyStatus::Fail) && cov.cover_hits > 0;
     (cov.status, hit, cov.log_tail)
 }
@@ -1055,11 +1150,22 @@ fn check_cover_batch(
             &batched_json,
             &batched_sv,
             "task.sby",
-            &render_sby_file(solver.name, bmc_depth, 8),
+            &render_sby_file(
+                solver.name,
+                bmc_depth,
+                8,
+                probed_json_has_small_async_read_ram(&batched_json),
+            ),
         )
         .ok()?;
         Some(run_cover_without_dump(
-            sby_bin, w, solver, bmc_depth, batch_to, deadline,
+            sby_bin,
+            w,
+            solver,
+            bmc_depth,
+            batch_to,
+            deadline,
+            probed_json_has_small_async_read_ram(&batched_json),
         ))
     })();
 
@@ -1352,7 +1458,12 @@ impl BatchSolver<'_> {
             exact_json,
             harness_text,
             "task.sby",
-            &render_sby_file(self.primary_solver.name, bmc_depth, 8),
+            &render_sby_file(
+                self.primary_solver.name,
+                bmc_depth,
+                8,
+                probed_json_has_small_async_read_ram(exact_json),
+            ),
         )
         .ok()?;
         let fc = run_cover_without_dump(
@@ -1362,6 +1473,7 @@ impl BatchSolver<'_> {
             bmc_depth,
             Duration::from_secs(self.opts.timeout_sec.max(5)),
             self.deadline,
+            probed_json_has_small_async_read_ram(exact_json),
         );
         if matches!(fc.status, SbyStatus::Pass | SbyStatus::Fail) && fc.cover_hits > 0 {
             return Some((

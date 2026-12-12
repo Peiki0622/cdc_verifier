@@ -6921,3 +6921,236 @@ endmodule
         p_bad.hard_violations
     );
 }
+
+#[test]
+fn proc_rom_non_pow2_gray_ring_passes_while_reachable_multibit_jump_fails() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {rst_a_n inc}]\n\
+               set_input_delay -clock clk_b 1.0 [get_ports {rst_b_n}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {g_out*}]\n";
+
+    // Positive (C7a/C7b): 12-state symmetric 4-bit Gray ring (`case` LUT -> Yosys `proc_rom`
+    // `$mem_v2` ROM) whose 4 unreachable states hit `default: 4'b0000`.
+    let good_sv = r#"
+module gray12_rom_ok (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       inc,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    output logic [3:0] g_out
+);
+    logic [3:0] g_q, g_next, s1, s2;
+    always_comb begin
+        case (g_q)
+            4'b0000: g_next = 4'b0001;
+            4'b0001: g_next = 4'b0011;
+            4'b0011: g_next = 4'b0010;
+            4'b0010: g_next = 4'b0110;
+            4'b0110: g_next = 4'b0100;
+            4'b0100: g_next = 4'b1100;
+            4'b1100: g_next = 4'b1101;
+            4'b1101: g_next = 4'b1111;
+            4'b1111: g_next = 4'b1110;
+            4'b1110: g_next = 4'b1010;
+            4'b1010: g_next = 4'b1000;
+            4'b1000: g_next = 4'b0000;
+            default: g_next = 4'b0000;
+        endcase
+    end
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) g_q <= 4'b0000;
+        else if (inc) g_q <= g_next;
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin s1 <= 4'b0000; s2 <= 4'b0000; end
+        else          begin s1 <= g_q; s2 <= s1; end
+    end
+    assign g_out = s2;
+endmodule
+"#;
+    let (p_good, _) = run_inline_structural("gray12_rom_ok", good_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_good.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "12-state symmetric Gray ring LUT must not emit CDC-004: {:?}",
+        p_good.hard_violations
+    );
+
+    // Negative: reachable 2-bit jump (`4'b0000 -> 4'b0011`) in the ROM LUT must still emit CDC-004.
+    let bad_sv = good_sv.replace("4'b0000: g_next = 4'b0001;", "4'b0000: g_next = 4'b0011;");
+    let (p_bad, _) = run_inline_structural("gray12_rom_ok", &bad_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_bad.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "reachable 2-bit jump in ROM LUT must emit CDC-004: {:?}",
+        p_bad.hard_violations
+    );
+}
+
+#[test]
+fn fsm_entry_guarded_fifo_readout_and_paired_4phase_bank_preserve_soundness() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {rst_a_n push din*}]\n\
+               set_input_delay -clock clk_b 1.0 [get_ports {rst_b_n local_go}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {out_bit}]\n";
+
+    let mk_fsm_sv = |start_cond: &str| {
+        format!(
+            r#"
+module fsm_fifo_guard_case (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       push,
+    input  logic [7:0] din,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       local_go,
+    output logic       out_bit
+);
+    logic [7:0] mem [0:1];
+    logic [1:0] wbin, wgray, rbin, rgray, wgray_s1, wgray_s2, rgray_s1, rgray_s2;
+    wire wfull  = (wgray == ~rgray_s2);
+    wire avail  = (rgray != wgray_s2);
+    wire [7:0] head = mem[rbin[0]];
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            wbin <= 2'd0; wgray <= 2'd0; rgray_s1 <= 2'd0; rgray_s2 <= 2'd0;
+        end else begin
+            rgray_s1 <= rgray; rgray_s2 <= rgray_s1;
+            if (push && !wfull) begin
+                mem[wbin[0]] <= din;
+                wbin  <= wbin + 2'd1;
+                wgray <= (wbin + 2'd1) ^ ((wbin + 2'd1) >> 1);
+            end
+        end
+    end
+    logic [1:0] st_q;
+    logic [2:0] pos_q;
+    logic       out_q;
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            rbin <= 2'd0; rgray <= 2'd0; wgray_s1 <= 2'd0; wgray_s2 <= 2'd0;
+            st_q <= 2'd0; pos_q <= 3'd0; out_q <= 1'b0;
+        end else begin
+            wgray_s1 <= wgray; wgray_s2 <= wgray_s1;
+            case (st_q)
+                2'd0: if ({start_cond}) begin st_q <= 2'd1; pos_q <= 3'd0; end
+                2'd1: begin
+                    out_q <= head[pos_q];
+                    if (pos_q == head[2:0]) begin
+                        st_q  <= 2'd0;
+                        rbin  <= rbin + 2'd1;
+                        rgray <= (rbin + 2'd1) ^ ((rbin + 2'd1) >> 1);
+                    end else begin
+                        pos_q <= pos_q + 3'd1;
+                    end
+                end
+                default: st_q <= 2'd0;
+            endcase
+        end
+    end
+    assign out_bit = out_q;
+endmodule
+"#
+        )
+    };
+    let (p_fsm_ok, _) = run_inline_structural("fsm_fifo_guard_case", &mk_fsm_sv("avail"), sdc, RunProfile::Benchmark);
+    assert!(
+        !p_fsm_ok.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "FSM whose IDLE->RUN transition is guarded by avail must not emit CDC-001: {:?}",
+        p_fsm_ok.hard_violations
+    );
+    let (p_fsm_bad, _) = run_inline_structural("fsm_fifo_guard_case", &mk_fsm_sv("avail || local_go"), sdc, RunProfile::Benchmark);
+    assert!(
+        p_fsm_bad.hard_violations.iter().any(|f| f.code == "CDC-001"),
+        "FSM with unguarded local_go entry must still emit CDC-001: {:?}",
+        p_fsm_bad.hard_violations
+    );
+
+    // Positive (C9): paired 2-slot ping-pong 4-phase req/ack bank passes without CDC-004.
+    let pp_ok_sv = r#"
+module pingpong_4phase_ok (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       push,
+    input  logic [7:0] din,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       local_go,
+    output logic       out_bit
+);
+    logic [1:0] req_a, req_s1, req_s2, ack_b, ack_s1, ack_s2;
+    logic       active_slot, waiting_q;
+    wire slot0_free = !req_a[0] && !ack_s2[0];
+    wire slot1_free = !req_a[1] && !ack_s2[1];
+    wire pick = slot0_free ? 1'b0 : 1'b1;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin
+            req_a <= 2'b00; ack_s1 <= 2'b00; ack_s2 <= 2'b00;
+            active_slot <= 1'b0; waiting_q <= 1'b0;
+        end else begin
+            ack_s1 <= ack_b; ack_s2 <= ack_s1;
+            if (!waiting_q && push && (slot0_free || slot1_free)) begin
+                req_a[pick] <= 1'b1;
+                active_slot <= pick;
+                waiting_q   <= 1'b1;
+            end else if (waiting_q && ack_s2[active_slot]) begin
+                req_a[active_slot] <= 1'b0;
+                waiting_q          <= 1'b0;
+            end
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin
+            req_s1 <= 2'b00; req_s2 <= 2'b00; ack_b <= 2'b00; out_bit <= 1'b0;
+        end else begin
+            req_s1 <= req_a; req_s2 <= req_s1;
+            if (req_s2[0] && !ack_b[0] && local_go) ack_b[0] <= 1'b1;
+            else if (!req_s2[0])                    ack_b[0] <= 1'b0;
+            if (req_s2[1] && !ack_b[1] && local_go) ack_b[1] <= 1'b1;
+            else if (!req_s2[1])                    ack_b[1] <= 1'b0;
+            out_bit <= ack_b[0] ^ ack_b[1] ^ din[0];
+        end
+    end
+endmodule
+"#;
+    let (p_pp_ok, _) = run_inline_structural("pingpong_4phase_ok", pp_ok_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_pp_ok.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "paired 2-slot ping-pong 4-phase req/ack bank must not emit CDC-004: {:?}",
+        p_pp_ok.hard_violations
+    );
+
+    // Negative (C9): unpaired 2-bit binary counter must still emit CDC-004.
+    let pp_bad_sv = r#"
+module bin_cnt_cdc004_bad (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       push,
+    input  logic [7:0] din,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic       local_go,
+    output logic       out_bit
+);
+    logic [1:0] cnt_a, s1, s2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) cnt_a <= 2'd0;
+        else if (push) cnt_a <= cnt_a + 2'd1;
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin s1 <= 2'd0; s2 <= 2'd0; out_bit <= 1'b0; end
+        else begin s1 <= cnt_a; s2 <= s1; out_bit <= (s2 == 2'd3) && local_go && din[0]; end
+    end
+endmodule
+"#;
+    let (p_pp_bad, _) = run_inline_structural("bin_cnt_cdc004_bad", pp_bad_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_pp_bad.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "2-bit binary counter must still emit CDC-004: {:?}",
+        p_pp_bad.hard_violations
+    );
+}

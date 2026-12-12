@@ -1233,3 +1233,110 @@ endmodule
         }
     }
 }
+
+#[test]
+fn async_read_sync_fifo_feedback_avoids_smt2_false_logic_loop() {
+    use cdc_verifier::formal::{run_formal, FormalOutcome, FormalRunOptions};
+    let _guard = FORMAL_POOL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let sv = r#"
+module async_read_ram_feedback_top (
+    input  logic       clk_a,
+    input  logic       rst_a_n,
+    input  logic       en_a,
+    input  logic       clk_b,
+    input  logic       rst_b_n,
+    input  logic [7:0] din_b,
+    input  logic       push_req_b,
+    output logic [7:0] dout_b
+);
+    // Async-read 4-deep sync FIFO whose combinational read port feeds back into its own
+    // synchronous write enable (0 combinational loops, triggers Yosys write_smt2 false cycle
+    // under clk2fflogic unless memory_map -formal lowers the small async-read $mem_v2).
+    logic [7:0] mem [0:3];
+    logic [2:0] wptr, rptr;
+    wire empty = (wptr == rptr);
+    wire full  = (wptr[2] != rptr[2]) && (wptr[1:0] == rptr[1:0]);
+    wire [7:0] rdata = mem[rptr[1:0]];
+    wire do_pop  = !empty && (rdata[0] == 1'b0);
+    wire do_push = push_req_b && (!full || do_pop) && (empty || rdata[1] == 1'b0);
+    always_ff @(posedge clk_b) begin
+        if (do_push) mem[wptr[1:0]] <= din_b;
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin wptr <= 3'd0; rptr <= 3'd0; dout_b <= 8'd0; end
+        else begin
+            if (do_push) wptr <= wptr + 3'd1;
+            if (do_pop)  rptr <= rptr + 3'd1;
+            dout_b <= rdata;
+        end
+    end
+
+    // Gray pointer crossing clk_a -> clk_b to produce an OBL-GRAY obligation whose exact-cover
+    // run includes the async-read sync FIFO above.
+    logic [2:0] a_bin, a_gray, b_s1, b_s2;
+    wire  [2:0] a_bin_n = a_bin + 3'd1;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin a_bin <= 3'd0; a_gray <= 3'd0; end
+        else if (en_a) begin
+            a_bin  <= a_bin_n;
+            a_gray <= a_bin_n ^ (a_bin_n >> 1);
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin b_s1 <= 3'd0; b_s2 <= 3'd0; end
+        else          begin b_s1 <= a_gray; b_s2 <= b_s1; end
+    end
+    always_ff @(posedge clk_b) begin
+        if (b_s2 != 3'd0) dout_b[0] <= b_s2[0];
+    end
+endmodule
+"#;
+    let sdc = SdcConstraints::parse(
+        "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+         create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+         set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+         set_input_delay -clock clk_a 1.0 [get_ports {rst_a_n en_a}]\n\
+         set_input_delay -clock clk_b 1.0 [get_ports {rst_b_n push_req_b din_b*}]\n\
+         set_output_delay -clock clk_b 1.0 [get_ports {dout_b*}]\n",
+    )
+    .unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let sv_path = tmp.path().join("async_read_ram_feedback_top.sv");
+    fs::write(&sv_path, sv).unwrap();
+    let out = run_lint(
+        &LintRequest {
+            top: Some("async_read_ram_feedback_top".into()),
+            rtl_files: vec![sv_path],
+            sdc: Some(sdc),
+            profile: RunProfile::Benchmark,
+            ..LintRequest::default()
+        },
+        None,
+        None,
+    )
+    .unwrap();
+    let sum = run_formal(
+        &out.netlist,
+        &out.setup,
+        &out.plan,
+        &FormalRunOptions {
+            filter_kind: Some(ObligationKind::Gray),
+            bmc_depth: 18,
+            max_workers: 1,
+            timeout_sec: 30,
+            total_budget_sec: 60,
+            ..FormalRunOptions::default()
+        },
+    );
+    assert_eq!(sum.tool_errors, 0, "unexpected formal tool_error: {sum:?}");
+    assert_eq!(sum.results.len(), 1, "{sum:?}");
+    assert!(
+        matches!(
+            sum.results[0].outcome,
+            FormalOutcome::Proven | FormalOutcome::BoundedPass
+        ),
+        "expected Proven/BoundedPass without false write_smt2 logic loop: {:?}",
+        sum.results[0]
+    );
+}

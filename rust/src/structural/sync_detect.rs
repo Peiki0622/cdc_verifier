@@ -2365,6 +2365,238 @@ fn is_independent_toggle_ack_echo(
     has_independent_toggle_dst_cones(nl, setup, sync_chains, idxs)
 }
 
+/// Recognize a bidirectional paired 4-phase per-lane req/ack handshake bank between two domains
+/// (e.g. ping-pong 2-slot `bus_cmd_req[1:0]` <-> `lf_cmd_ack[1:0]`):
+/// - Both groups have identical width `W in 2..=16`, reversed `(src_domain, dst_domain)`, and
+///   neither carries `cdc_gray`.
+/// - Every lane source flop in both groups is a pure 1-bit set/reset level register (`peel_hold_mux`
+///   data arms are strictly constants `0`/`1`, `CONST_X`, or its own paired reverse sync tail bit;
+///   zero arithmetic or data-bus copying).
+/// - For every lane `k`, `fwd[k]`'s flop control/data cone references `rev_tail[k]` AND `rev[k]`'s
+///   flop control/data cone references `fwd_tail[k]`.
+///
+/// Paired banks are split into individual 1-bit `SyncChain`s so `CDC-004` does not false-positive,
+/// while `CDC-006` / formal `OBL-RECONV` continues to verify any destination reconvergence under
+/// independent +/-1-cycle metastability skew.
+fn is_paired_4phase_req_ack_pair(
+    nl: &Netlist,
+    sync_chains: &[SyncChain],
+    fwd_idxs: &[usize],
+    rev_idxs: &[usize],
+) -> bool {
+    let w = fwd_idxs.len();
+    if !(2..=16).contains(&w) || rev_idxs.len() != w {
+        return false;
+    }
+    let sort_lanes = |idxs: &[usize]| -> Vec<usize> {
+        let mut v: Vec<(Option<usize>, u32, usize)> = idxs
+            .iter()
+            .map(|&i| {
+                let sc = &sync_chains[i];
+                let bi = sc
+                    .src_name
+                    .rsplit_once('[')
+                    .and_then(|(_, r)| r.strip_suffix(']'))
+                    .and_then(|s| s.parse::<usize>().ok());
+                (bi, sc.src_bit_id, i)
+            })
+            .collect();
+        v.sort_by_key(|&(bi, sb, i)| (bi, sb, i));
+        v.into_iter().map(|(_, _, i)| i).collect()
+    };
+    let fwd_sorted = sort_lanes(fwd_idxs);
+    let rev_sorted = sort_lanes(rev_idxs);
+
+    let lane_ok = |src_chain: &SyncChain, partner_tail: BitId| -> bool {
+        let q = peel_buf_only(nl, BitId(src_chain.src_bit_id));
+        let Some(BitDriver::CellOut {
+            cell_id, bit_pos, ..
+        }) = nl.driver_of(q)
+        else {
+            return false;
+        };
+        let cell = nl.cell(cell_id);
+        if !cell.kind.is_flop() {
+            return false;
+        }
+        let Some(d_root) = cell
+            .ff_info
+            .as_ref()
+            .and_then(|ff| ff.d_bits.get(bit_pos as usize).copied())
+        else {
+            return false;
+        };
+        // Verify the flop's data tree (peeling `$mux`/`$pmux` control trees and indexed bit-set/clear
+        // `(q & ~mask) | set_mask` emitted by `req[slot] <= 1'b1/1'b0`) only assigns `{0, 1, x, q,
+        // partner_tail}` — never arithmetic (`$add`/`$sub`) or arbitrary multi-bit data copying.
+        fn is_set_reset_data(
+            nl: &Netlist,
+            bit: BitId,
+            q: BitId,
+            partner_tail: BitId,
+            depth: usize,
+            seen_const_data: &mut bool,
+        ) -> bool {
+            let p = peel_buf_only(nl, bit);
+            if p == BitId::CONST_0 || p == BitId::CONST_1 || p == partner_tail {
+                *seen_const_data = true;
+                return true;
+            }
+            if p == BitId::CONST_X || p == q {
+                return true;
+            }
+            if p.is_const() || depth == 0 {
+                return false;
+            }
+            let Some(BitDriver::CellOut {
+                cell_id: cid,
+                bit_pos: pos,
+                ..
+            }) = nl.driver_of(p)
+            else {
+                return false;
+            };
+            let c = nl.cell(cid);
+            let pos = pos as usize;
+            let touches_q = |nl: &Netlist, root: BitId, q: BitId| -> bool {
+                let mut st = vec![(root, 0usize)];
+                let mut vis = HashSet::new();
+                while let Some((b, d)) = st.pop() {
+                    let pb = peel_buf_only(nl, b);
+                    if pb == q {
+                        return true;
+                    }
+                    if pb.is_const() || d >= 4 || !vis.insert(pb) {
+                        continue;
+                    }
+                    if let Some(BitDriver::CellOut { cell_id: scid, bit_pos: spos, .. }) = nl.driver_of(pb) {
+                        let sc = nl.cell(scid);
+                        if matches!(sc.type_name.as_str(), "$and" | "$_AND_" | "$or" | "$_OR_" | "$mux" | "$_MUX_") {
+                            for pin in ["A", "B"] {
+                                if let Some(&ib) = sc.input_bits(pin).and_then(|v| v.get(spos as usize)) {
+                                    st.push((ib, d + 1));
+                                }
+                            }
+                        }
+                    }
+                }
+                false
+            };
+            match c.kind {
+                CellKind::Mux => {
+                    let (Some(a), Some(b)) = (c.input_bits("A"), c.input_bits("B")) else {
+                        return false;
+                    };
+                    let (Some(&ab), Some(&bb)) = (a.get(pos), b.get(pos)) else {
+                        return false;
+                    };
+                    is_set_reset_data(nl, ab, q, partner_tail, depth - 1, seen_const_data)
+                        && is_set_reset_data(nl, bb, q, partner_tail, depth - 1, seen_const_data)
+                }
+                CellKind::Pmux => {
+                    let (Some(s), Some(a), Some(b)) =
+                        (c.input_bits("S"), c.input_bits("A"), c.input_bits("B"))
+                    else {
+                        return false;
+                    };
+                    let out_w = c.output_bits("Y").map(|y| y.len()).unwrap_or(1);
+                    if s.is_empty() || b.len() != s.len() * out_w || pos >= a.len() {
+                        return false;
+                    }
+                    if !is_set_reset_data(nl, a[pos], q, partner_tail, depth - 1, seen_const_data) {
+                        return false;
+                    }
+                    for lane in 0..s.len() {
+                        if !is_set_reset_data(
+                            nl,
+                            b[lane * out_w + pos],
+                            q,
+                            partner_tail,
+                            depth - 1,
+                            seen_const_data,
+                        ) {
+                            return false;
+                        }
+                    }
+                    true
+                }
+                CellKind::And | CellKind::Or
+                    if matches!(c.type_name.as_str(), "$and" | "$_AND_" | "$or" | "$_OR_") =>
+                {
+                    // Indexed bit-clear `q & ~mask` or bit-set `(q & ~mask) | set_mask`:
+                    // require one operand to be a set-reset expression referencing `q` itself.
+                    let (Some(a), Some(b)) = (c.input_bits("A"), c.input_bits("B")) else {
+                        return false;
+                    };
+                    let (Some(&ab), Some(&bb)) = (a.get(pos), b.get(pos)) else {
+                        return false;
+                    };
+                    let a_q = touches_q(nl, ab, q);
+                    let b_q = touches_q(nl, bb, q);
+                    if a_q && !b_q && is_set_reset_data(nl, ab, q, partner_tail, depth - 1, seen_const_data) {
+                        *seen_const_data = true;
+                        true
+                    } else if b_q && !a_q && is_set_reset_data(nl, bb, q, partner_tail, depth - 1, seen_const_data) {
+                        *seen_const_data = true;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        let mut seen_const_data = false;
+        if !is_set_reset_data(nl, d_root, q, partner_tail, 10, &mut seen_const_data)
+            || !seen_const_data
+        {
+            return false;
+        }
+        // Verify partner's reverse sync tail bit reaches this flop's D / EN combinational cone.
+        let mut seen: HashSet<BitId> = HashSet::new();
+        let mut stack: Vec<(BitId, usize)> = Vec::new();
+        if let Some(ff) = &cell.ff_info {
+            if let Some(&db) = ff.d_bits.get(bit_pos as usize) {
+                stack.push((db, 0));
+            }
+            if let Some(eb) = ff.en_bit {
+                stack.push((eb, 0));
+            }
+        }
+        while let Some((b, depth)) = stack.pop() {
+            let p = peel_buf_only(nl, b);
+            if p == partner_tail {
+                return true;
+            }
+            if p.is_const() || depth >= 10 || !seen.insert(p) {
+                continue;
+            }
+            if let Some(BitDriver::CellOut { cell_id: cid, .. }) = nl.driver_of(p) {
+                let c = nl.cell(cid);
+                if c.kind.is_combinational() {
+                    for (_, ins) in &c.inputs {
+                        for &ib in ins {
+                            stack.push((ib, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+        false
+    };
+
+    for k in 0..w {
+        let fc = &sync_chains[fwd_sorted[k]];
+        let rc = &sync_chains[rev_sorted[k]];
+        let f_tail = peel_buf_only(nl, BitId(fc.tail_q_bit_id));
+        let r_tail = peel_buf_only(nl, BitId(rc.tail_q_bit_id));
+        if !lane_ok(fc, r_tail) || !lane_ok(rc, f_tail) {
+            return false;
+        }
+    }
+    true
+}
+
 fn group_sync_buses(
     nl: &Netlist,
     setup: &SetupResult,
@@ -2456,16 +2688,51 @@ fn group_sync_buses(
         ));
     }
 
+    // Pre-identify bidirectional paired 4-phase per-lane req/ack banks among non-Gray Pass-2 groups.
+    let mut paired_4phase_groups: HashSet<usize> = HashSet::new();
+    for i in 0..pass2_groups.len() {
+        if paired_4phase_groups.contains(&i) {
+            continue;
+        }
+        let ((ref src_i, ref dst_i, _, _), ref idxs_i, _, sg_i, ag_i) = pass2_groups[i];
+        if sg_i || ag_i {
+            continue;
+        }
+        for j in (i + 1)..pass2_groups.len() {
+            if paired_4phase_groups.contains(&j) {
+                continue;
+            }
+            let ((ref src_j, ref dst_j, _, _), ref idxs_j, _, sg_j, ag_j) = pass2_groups[j];
+            if sg_j || ag_j || src_i != dst_j || dst_i != src_j || idxs_i.len() != idxs_j.len() {
+                continue;
+            }
+            if is_paired_4phase_req_ack_pair(nl, sync_chains, idxs_i, idxs_j) {
+                paired_4phase_groups.insert(i);
+                paired_4phase_groups.insert(j);
+                break;
+            }
+        }
+    }
+
     // Pass 2: recognize return-ack echo banks of certified Pass-1 `PulseToggle` buses, then
     // classify remaining multi-bit buses (independent flags, packed Gray lanes, GrayBus, CDC-004).
     for (
-        (src_dom_name, dst_dom_name, src_base, dst_base),
-        idxs,
-        src_bits,
-        structural_gray,
-        attr_gray,
-    ) in pass2_groups
+        g_idx,
+        (
+            (src_dom_name, dst_dom_name, src_base, dst_base),
+            idxs,
+            src_bits,
+            structural_gray,
+            attr_gray,
+        ),
+    ) in pass2_groups.into_iter().enumerate()
     {
+        if paired_4phase_groups.contains(&g_idx) {
+            for &i in &idxs {
+                chain_to_group.insert(i, sync_chains[i].chain_id.clone());
+            }
+            continue;
+        }
         let gray_hint = structural_gray || attr_gray;
 
         if !attr_gray
@@ -3217,6 +3484,62 @@ pub(crate) fn canonical_johnson_order(nl: &Netlist, src_bit_ids: &[u32]) -> Opti
 /// `next_bits = f(q_bits, extra)` (incorporating optional per-bit flop clock enables `EN ? D : Q`)
 /// satisfies strict Gray adjacency `popcount(next ^ q) <= 1` for every state assignment (with at
 /// least one state change). Recognizes direct Gray step functions (`gray_step()`), `opt_dff`-sliced
+/// Return `Some((size, width, init_bits))` if `c` is a small read-only combinational ROM
+/// (`$mem_v2` with `WR_PORTS == 0`, `RD_PORTS == 1`, async read, `OFFSET == 0`, `SIZE <= 64`,
+/// `WIDTH <= 8`, and a full `SIZE * WIDTH` `INIT` bitstring) such as Yosys `proc_rom` output
+/// for a `case`-table Gray counter (`next_gray12`, `next_done_gray`).
+fn comb_rom_info(c: &Cell) -> Option<(usize, usize, &str)> {
+    if c.kind != CellKind::MemV2 {
+        return None;
+    }
+    let wr_ports = c
+        .parameters
+        .get("WR_PORTS")
+        .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+        .unwrap_or(1);
+    let rd_ports = c
+        .parameters
+        .get("RD_PORTS")
+        .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+        .unwrap_or(0);
+    let offset = c
+        .parameters
+        .get("OFFSET")
+        .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+        .unwrap_or(0);
+    let size = c
+        .parameters
+        .get("SIZE")
+        .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+        .unwrap_or(0) as usize;
+    let width = c
+        .parameters
+        .get("WIDTH")
+        .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+        .unwrap_or(0) as usize;
+    let rd_clk_en = c
+        .parameters
+        .get("RD_CLK_ENABLE")
+        .map(String::as_str)
+        .unwrap_or("1");
+    let init = c.parameters.get("INIT").map(String::as_str)?;
+    let addr = c.input_bits("RD_ADDR")?;
+    if wr_ports == 0
+        && rd_ports == 1
+        && offset == 0
+        && (1..=64).contains(&size)
+        && (1..=8).contains(&width)
+        && !rd_clk_en.contains('1')
+        && !addr.is_empty()
+        && addr.len() <= 6
+        && init.len() == size * width
+    {
+        Some((size, width, init))
+    } else {
+        None
+    }
+}
+
 /// per-bit enabled Gray counters, `case`-table Gray FSMs, and up/down Gray counters.
 fn is_combinational_gray_next_state(
     nl: &Netlist,
@@ -3271,7 +3594,12 @@ fn is_combinational_gray_next_state(
         let res = match nl.driver_of(p) {
             Some(BitDriver::CellOut { cell_id, .. }) => {
                 let c = nl.cell(cell_id);
-                if !c.kind.is_combinational() || is_ext_comparator(nl, c, q_set) {
+                if comb_rom_info(c).is_some() {
+                    c.input_bits("RD_ADDR").is_some_and(|ins| {
+                        ins.iter()
+                            .any(|&ib| bit_reaches_q(nl, ib, q_set, memo, depth + 1))
+                    })
+                } else if !c.kind.is_combinational() || is_ext_comparator(nl, c, q_set) {
                     false
                 } else {
                     c.inputs.iter().any(|(_, ins)| {
@@ -3319,6 +3647,17 @@ fn is_combinational_gray_next_state(
         match nl.driver_of(p) {
             Some(BitDriver::CellOut { cell_id, .. }) => {
                 let c = nl.cell(cell_id);
+                if comb_rom_info(c).is_some() {
+                    if visited_cells.insert(cell_id) && visited_cells.len() > 64 {
+                        return false;
+                    }
+                    if let Some(addr) = c.input_bits("RD_ADDR") {
+                        for &ib in addr {
+                            stack.push((ib, depth + 1));
+                        }
+                    }
+                    continue;
+                }
                 if !c.kind.is_combinational() {
                     return false;
                 }
@@ -3478,42 +3817,89 @@ fn is_combinational_gray_next_state(
                     eq
                 }
             }
+            "$mem_v2" => {
+                let (size, width, init) = comb_rom_info(c)?;
+                if pos >= width {
+                    return None;
+                }
+                let addr_bits = c.input_bits("RD_ADDR")?;
+                let mut addr = 0usize;
+                for (i, &ab) in addr_bits.iter().enumerate() {
+                    if eval_comb_bit(nl, ab, env, memo, depth + 1)? {
+                        addr |= 1usize << i;
+                    }
+                }
+                if addr >= size {
+                    return None;
+                }
+                let bit_idx = addr * width + pos;
+                let ch = init.as_bytes().get(init.len().checked_sub(1 + bit_idx)?)?;
+                match *ch {
+                    b'0' => false,
+                    b'1' => true,
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
         memo.insert(p, res);
         Some(res)
     }
 
+    // Extract constant reset state if every bit of `q_bits` has a known constant async/sync reset.
+    let reset_init: Option<usize> = {
+        let mut init = 0usize;
+        let mut all_const = true;
+        for (i, &qb) in q_bits.iter().enumerate() {
+            let rst_bit = match nl.driver_of(qb) {
+                Some(BitDriver::CellOut {
+                    cell_id, bit_pos, ..
+                }) => nl
+                    .cell(cell_id)
+                    .ff_info
+                    .as_ref()
+                    .and_then(|ff| ff.arst_values.get(bit_pos as usize).copied().flatten()),
+                _ => None,
+            };
+            match rst_bit {
+                Some(v) => {
+                    if v {
+                        init |= 1usize << i;
+                    }
+                }
+                None => {
+                    all_const = false;
+                    break;
+                }
+            }
+        }
+        all_const.then_some(init)
+    };
+
     let total_vars = n + extra_bits.len();
     let mut env: HashMap<BitId, bool> = HashMap::with_capacity(total_vars);
     let mut memo: HashMap<BitId, bool> = HashMap::new();
-    let mut any_change = false;
-    for mask in 0..(1usize << total_vars) {
+    let eval_step = |q_val: usize,
+                     extra_mask: usize,
+                     env: &mut HashMap<BitId, bool>,
+                     memo: &mut HashMap<BitId, bool>|
+     -> Option<usize> {
         env.clear();
         memo.clear();
         for (i, &qb) in q_bits.iter().enumerate() {
-            env.insert(qb, ((mask >> i) & 1) != 0);
+            env.insert(qb, ((q_val >> i) & 1) != 0);
         }
         for (j, &eb) in extra_bits.iter().enumerate() {
-            env.insert(eb, ((mask >> (n + j)) & 1) != 0);
+            env.insert(eb, ((extra_mask >> j) & 1) != 0);
         }
-        let q_val = mask & ((1usize << n) - 1);
         let mut next_val = 0usize;
         for (i, &nb) in next_bits.iter().enumerate() {
             let enabled = match en_bits.and_then(|ens| ens.get(i).copied().flatten()) {
-                Some((eb, active_high)) => {
-                    let Some(ev) = eval_comb_bit(nl, eb, &env, &mut memo, 0) else {
-                        return false;
-                    };
-                    ev == active_high
-                }
+                Some((eb, active_high)) => eval_comb_bit(nl, eb, env, memo, 0)? == active_high,
                 None => true,
             };
             let v = if enabled {
-                let Some(val) = eval_comb_bit(nl, nb, &env, &mut memo, 0) else {
-                    return false;
-                };
-                val
+                eval_comb_bit(nl, nb, env, memo, 0)?
             } else {
                 ((q_val >> i) & 1) != 0
             };
@@ -3521,14 +3907,49 @@ fn is_combinational_gray_next_state(
                 next_val |= 1usize << i;
             }
         }
-        if (next_val ^ q_val).count_ones() > 1 {
-            return false;
+        Some(next_val)
+    };
+
+    let extra_combos = 1usize << extra_bits.len();
+    if let Some(init_val) = reset_init {
+        // Sound reachable-state BFS from the hardware reset value: certifies non-power-of-2
+        // Gray rings (e.g. 12-state symmetric 4-bit Gray code for DEPTH=6 FIFOs) whose
+        // unreachable states hit `default: '0`, while still rejecting any reachable multi-bit jump.
+        let mut visited: HashSet<usize> = HashSet::new();
+        let mut queue: VecDeque<usize> = VecDeque::new();
+        visited.insert(init_val);
+        queue.push_back(init_val);
+        while let Some(q_val) = queue.pop_front() {
+            for em in 0..extra_combos {
+                let Some(next_val) = eval_step(q_val, em, &mut env, &mut memo) else {
+                    return false;
+                };
+                if (next_val ^ q_val).count_ones() > 1 {
+                    return false;
+                }
+                if visited.insert(next_val) {
+                    queue.push_back(next_val);
+                }
+            }
         }
-        if next_val != q_val {
-            any_change = true;
+        visited.len() >= 2
+    } else {
+        let mut any_change = false;
+        for q_val in 0..(1usize << n) {
+            for em in 0..extra_combos {
+                let Some(next_val) = eval_step(q_val, em, &mut env, &mut memo) else {
+                    return false;
+                };
+                if (next_val ^ q_val).count_ones() > 1 {
+                    return false;
+                }
+                if next_val != q_val {
+                    any_change = true;
+                }
+            }
         }
+        any_change
     }
-    any_change
 }
 
 /// Detect direct Gray-space / per-bit self-toggle registers:

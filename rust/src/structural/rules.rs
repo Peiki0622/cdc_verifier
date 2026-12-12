@@ -1206,19 +1206,46 @@ fn eval_nary_conj_mask(
     out: &mut BTreeMap<DomainId, BTreeSet<String>>,
     depth: usize,
 ) -> DomSet {
+    eval_nary_conj_mask_budget(
+        nl, items, take_union, dst_dom, syncs, fast_masks, out, depth, 1,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_nary_conj_mask_budget(
+    nl: &Netlist,
+    items: &[(BitId, bool)],
+    take_union: bool,
+    dst_dom: DomainId,
+    syncs: &SyncDetectionResult,
+    fast_masks: &UnsyncDomainMasks,
+    out: &mut BTreeMap<DomainId, BTreeSet<String>>,
+    depth: usize,
+    flop_budget: usize,
+) -> DomSet {
     if items.is_empty() {
         return DomSet::empty();
     }
     if take_union {
         let mut acc = DomSet::empty();
         for &(ib, f1) in items {
-            let m = conj_clean_mask_bit(nl, ib, dst_dom, syncs, fast_masks, out, f1, depth);
+            let m = conj_clean_mask_bit_budget(
+                nl,
+                ib,
+                dst_dom,
+                syncs,
+                fast_masks,
+                out,
+                f1,
+                depth,
+                flop_budget,
+            );
             acc = acc.union_with(&m);
         }
         return acc;
     }
     let mut acc_quals: BTreeMap<DomainId, BTreeSet<String>> = BTreeMap::new();
-    let mut acc_mask = conj_clean_mask_bit(
+    let mut acc_mask = conj_clean_mask_bit_budget(
         nl,
         items[0].0,
         dst_dom,
@@ -1227,13 +1254,24 @@ fn eval_nary_conj_mask(
         &mut acc_quals,
         items[0].1,
         depth,
+        flop_budget,
     );
     if acc_mask.is_empty() {
         return DomSet::empty();
     }
     for &(ib, f1) in &items[1..] {
         let mut q = BTreeMap::new();
-        let m = conj_clean_mask_bit(nl, ib, dst_dom, syncs, fast_masks, &mut q, f1, depth);
+        let m = conj_clean_mask_bit_budget(
+            nl,
+            ib,
+            dst_dom,
+            syncs,
+            fast_masks,
+            &mut q,
+            f1,
+            depth,
+            flop_budget,
+        );
         acc_mask = acc_mask.intersect_with(&m);
         if acc_mask.is_empty() {
             return DomSet::empty();
@@ -1250,6 +1288,473 @@ fn eval_nary_conj_mask(
         }
     }
     acc_mask
+}
+
+/// Evaluate `bit` to a constant under partial bit substitution `subst` (used to specialize an FSM
+/// register's `EN`/`D` cone at its constant reset state `Q == R`).
+fn eval_const_under_subst(
+    nl: &Netlist,
+    bit: BitId,
+    subst: &HashMap<BitId, bool>,
+    depth: usize,
+) -> Option<bool> {
+    let p = peel_buf_only(nl, bit);
+    if p == BitId::CONST_0 {
+        return Some(false);
+    }
+    if p == BitId::CONST_1 {
+        return Some(true);
+    }
+    if let Some(&v) = subst.get(&p) {
+        return Some(v);
+    }
+    if p.is_const() || depth == 0 {
+        return None;
+    }
+    let BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    } = nl.driver_of(p)?
+    else {
+        return None;
+    };
+    let c = nl.cell(cell_id);
+    let pos = bit_pos as usize;
+    match c.type_name.as_str() {
+        "$not" | "$_NOT_" => {
+            let b = *c.input_bits("A")?.get(pos)?;
+            Some(!eval_const_under_subst(nl, b, subst, depth - 1)?)
+        }
+        "$logic_not" => {
+            let bits = c.input_bits("A")?;
+            let mut all_zero = true;
+            for &b in bits {
+                match eval_const_under_subst(nl, b, subst, depth - 1) {
+                    Some(true) => return Some(false),
+                    Some(false) => {}
+                    None => all_zero = false,
+                }
+            }
+            all_zero.then_some(true)
+        }
+        "$reduce_and" => {
+            let bits = c.input_bits("A")?;
+            let mut all_one = true;
+            for &b in bits {
+                match eval_const_under_subst(nl, b, subst, depth - 1) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => all_one = false,
+                }
+            }
+            all_one.then_some(true)
+        }
+        "$reduce_or" | "$reduce_bool" => {
+            let bits = c.input_bits("A")?;
+            let mut all_zero = true;
+            for &b in bits {
+                match eval_const_under_subst(nl, b, subst, depth - 1) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => all_zero = false,
+                }
+            }
+            all_zero.then_some(false)
+        }
+        "$eq" | "$eqx" | "$ne" | "$nex" => {
+            let a = c.input_bits("A")?;
+            let b = c.input_bits("B")?;
+            let w = a.len().max(b.len());
+            let mut all_eq = true;
+            for i in 0..w {
+                let av = a
+                    .get(i)
+                    .map(|&x| eval_const_under_subst(nl, x, subst, depth - 1))
+                    .unwrap_or(Some(false));
+                let bv = b
+                    .get(i)
+                    .map(|&x| eval_const_under_subst(nl, x, subst, depth - 1))
+                    .unwrap_or(Some(false));
+                match (av, bv) {
+                    (Some(x), Some(y)) if x != y => {
+                        return Some(matches!(c.type_name.as_str(), "$ne" | "$nex"));
+                    }
+                    (Some(_), Some(_)) => {}
+                    _ => all_eq = false,
+                }
+            }
+            all_eq.then_some(matches!(c.type_name.as_str(), "$eq" | "$eqx"))
+        }
+        _ => None,
+    }
+}
+
+/// Extract clean synchronized qualifiers forcing `bit == force_one` under partial substitution `subst`
+/// (soundly specializing `EN`/`D` of a clean local FSM flop at its reset state `Q == R`).
+#[allow(clippy::too_many_arguments)]
+fn conj_clean_mask_under_subst(
+    nl: &Netlist,
+    bit: BitId,
+    subst: &HashMap<BitId, bool>,
+    dst_dom: DomainId,
+    syncs: &SyncDetectionResult,
+    fast_masks: &UnsyncDomainMasks,
+    out: &mut BTreeMap<DomainId, BTreeSet<String>>,
+    force_one: bool,
+    depth: usize,
+) -> DomSet {
+    if depth == 0 {
+        return DomSet::empty();
+    }
+    if let Some(cv) = eval_const_under_subst(nl, bit, subst, 6) {
+        let _ = cv;
+        return DomSet::empty();
+    }
+    let p = peel_buf_only(nl, bit);
+    let Some(BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    }) = nl.driver_of(p)
+    else {
+        return conj_clean_mask_bit_budget(
+            nl, p, dst_dom, syncs, fast_masks, out, force_one, depth, 0,
+        );
+    };
+    let c = nl.cell(cell_id);
+    let pos = bit_pos as usize;
+    let out_w = c.output_bits("Y").map(|y| y.len()).unwrap_or(1);
+    match c.type_name.as_str() {
+        "$not" | "$_NOT_" => {
+            if let Some(&ab) = c.input_bits("A").and_then(|v| v.get(pos)) {
+                return conj_clean_mask_under_subst(
+                    nl, ab, subst, dst_dom, syncs, fast_masks, out, !force_one, depth - 1,
+                );
+            }
+            DomSet::empty()
+        }
+        "$logic_not" => {
+            if let Some(a) = c.input_bits("A") {
+                if a.len() == 1 {
+                    return conj_clean_mask_under_subst(
+                        nl, a[0], subst, dst_dom, syncs, fast_masks, out, !force_one, depth - 1,
+                    );
+                }
+            }
+            DomSet::empty()
+        }
+        "$reduce_and" => {
+            let Some(a) = c.input_bits("A") else {
+                return DomSet::empty();
+            };
+            if !force_one {
+                let mut acc = DomSet::empty();
+                for &ib in a {
+                    if eval_const_under_subst(nl, ib, subst, 6) == Some(true) {
+                        continue;
+                    }
+                    let m = conj_clean_mask_under_subst(
+                        nl, ib, subst, dst_dom, syncs, fast_masks, out, false, depth - 1,
+                    );
+                    acc = acc.union_with(&m);
+                }
+                return acc;
+            }
+            DomSet::empty()
+        }
+        "$and" | "$_AND_" | "$logic_and" if !force_one => {
+            let (Some(a), Some(b)) = (c.input_bits("A"), c.input_bits("B")) else {
+                return DomSet::empty();
+            };
+            let mut acc = DomSet::empty();
+            for side in [a, b] {
+                if side.len() == 1 || (c.type_name != "$logic_and" && side.len() == out_w) {
+                    let ib = if c.type_name == "$logic_and" {
+                        side[0]
+                    } else {
+                        side[pos]
+                    };
+                    if eval_const_under_subst(nl, ib, subst, 6) != Some(true) {
+                        let m = conj_clean_mask_under_subst(
+                            nl, ib, subst, dst_dom, syncs, fast_masks, out, false, depth - 1,
+                        );
+                        acc = acc.union_with(&m);
+                    }
+                }
+            }
+            acc
+        }
+        "$ne" | "$nex" if !force_one => {
+            // `var != C` forced to 0 (i.e. `var == C`) under `subst`:
+            // if every bit `i` of `var` either matches `C[i]` already under `subst` or can be
+            // forced to `C[i]` by a clean qualifier, then `var != C` is forced to 0!
+            let Some((_, var_bits, const_ones)) = const_cmp_operands(nl, c) else {
+                return conj_clean_mask_bit_budget(
+                    nl, p, dst_dom, syncs, fast_masks, out, false, depth, 0,
+                );
+            };
+            let mut acc: Option<(DomSet, BTreeMap<DomainId, BTreeSet<String>>)> = None;
+            for (&vb, &c1) in var_bits.iter().zip(const_ones.iter()) {
+                if let Some(cv) = eval_const_under_subst(nl, vb, subst, 6) {
+                    if cv != c1 {
+                        return DomSet::empty();
+                    }
+                    continue;
+                }
+                let mut q = BTreeMap::new();
+                let m = conj_clean_mask_under_subst(
+                    nl, vb, subst, dst_dom, syncs, fast_masks, &mut q, c1, depth - 1,
+                );
+                if m.is_empty() {
+                    return DomSet::empty();
+                }
+                acc = match acc {
+                    None => Some((m, q)),
+                    Some((am, aq)) => {
+                        let mut mq = BTreeMap::new();
+                        let inter = intersect_mask_qualifiers(am, aq, m, q, &mut mq);
+                        if inter.is_empty() {
+                            return DomSet::empty();
+                        }
+                        Some((inter, mq))
+                    }
+                };
+            }
+            if let Some((m, q)) = acc {
+                for (d, names) in q {
+                    if m.contains(d) {
+                        out.entry(d).or_default().extend(names);
+                    }
+                }
+                m
+            } else {
+                DomSet::empty()
+            }
+        }
+        _ if c.kind == CellKind::Mux => {
+            let (Some(s), Some(a), Some(b)) =
+                (c.input_bits("S"), c.input_bits("A"), c.input_bits("B"))
+            else {
+                return DomSet::empty();
+            };
+            if s.len() != 1 || pos >= a.len() || pos >= b.len() {
+                return DomSet::empty();
+            }
+            if let Some(sv) = eval_const_under_subst(nl, s[0], subst, 6) {
+                return conj_clean_mask_under_subst(
+                    nl,
+                    if sv { b[pos] } else { a[pos] },
+                    subst,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    out,
+                    force_one,
+                    depth - 1,
+                );
+            }
+            let pa = peel_buf_only(nl, a[pos]);
+            let pb = peel_buf_only(nl, b[pos]);
+            let a_matches = pa == BitId::CONST_X
+                || eval_const_under_subst(nl, a[pos], subst, 6) == Some(force_one);
+            let b_matches = pb == BitId::CONST_X
+                || eval_const_under_subst(nl, b[pos], subst, 6) == Some(force_one);
+            if a_matches {
+                let ms = conj_clean_mask_under_subst(
+                    nl, s[0], subst, dst_dom, syncs, fast_masks, out, false, depth - 1,
+                );
+                let mb = conj_clean_mask_under_subst(
+                    nl, b[pos], subst, dst_dom, syncs, fast_masks, out, force_one, depth - 1,
+                );
+                return ms.union_with(&mb);
+            }
+            if b_matches {
+                let ms = conj_clean_mask_under_subst(
+                    nl, s[0], subst, dst_dom, syncs, fast_masks, out, true, depth - 1,
+                );
+                let ma = conj_clean_mask_under_subst(
+                    nl, a[pos], subst, dst_dom, syncs, fast_masks, out, force_one, depth - 1,
+                );
+                return ms.union_with(&ma);
+            }
+            DomSet::empty()
+        }
+        _ if c.kind == CellKind::Pmux => {
+            let (Some(s), Some(a), Some(b)) =
+                (c.input_bits("S"), c.input_bits("A"), c.input_bits("B"))
+            else {
+                return DomSet::empty();
+            };
+            let lanes = s.len();
+            if lanes == 0 || b.len() != lanes * out_w || pos >= a.len() {
+                return DomSet::empty();
+            }
+            // If exactly one lane select evaluates to `true` under `subst`, descend directly into it.
+            let mut active_lane: Option<usize> = None;
+            let mut any_unknown = false;
+            for (lane, &sb) in s.iter().enumerate() {
+                match eval_const_under_subst(nl, sb, subst, 6) {
+                    Some(true) => {
+                        if active_lane.is_some() {
+                            return DomSet::empty();
+                        }
+                        active_lane = Some(lane);
+                    }
+                    Some(false) => {}
+                    None => any_unknown = true,
+                }
+            }
+            if let Some(lane) = active_lane {
+                if !any_unknown {
+                    return conj_clean_mask_under_subst(
+                        nl,
+                        b[lane * out_w + pos],
+                        subst,
+                        dst_dom,
+                        syncs,
+                        fast_masks,
+                        out,
+                        force_one,
+                        depth - 1,
+                    );
+                }
+            } else if !any_unknown {
+                return conj_clean_mask_under_subst(
+                    nl, a[pos], subst, dst_dom, syncs, fast_masks, out, force_one, depth - 1,
+                );
+            }
+            DomSet::empty()
+        }
+        _ => conj_clean_mask_bit_budget(
+            nl, p, dst_dom, syncs, fast_masks, out, force_one, depth, 0,
+        ),
+    }
+}
+
+/// Sound 1-step inductive FSM entry-guard check:
+/// Given a clean local state register `var_bits` (width 1..=4, single FF cell, constant async reset
+/// state `R`) compared via `var == C` (`C != R`) or `var != R` under `!force_one`, prove that `Q`
+/// cannot transition out of its reset state `R` while `src_dom`'s clean synchronized qualifiers
+/// are inactive (either `EN(Q=R)` is forced inactive, or every bit of `D(Q=R)` is forced to `R`).
+#[allow(clippy::too_many_arguments)]
+fn eval_fsm_leave_reset_mask(
+    nl: &Netlist,
+    var_bits: &[BitId],
+    const_ones: &[bool],
+    is_ne: bool,
+    dst_dom: DomainId,
+    syncs: &SyncDetectionResult,
+    fast_masks: &UnsyncDomainMasks,
+    out: &mut BTreeMap<DomainId, BTreeSet<String>>,
+) -> DomSet {
+    let n = var_bits.len();
+    if !(1..=4).contains(&n) || const_ones.len() != n {
+        return DomSet::empty();
+    }
+    let mut ff_cid: Option<CellId> = None;
+    for &vb in var_bits {
+        let p = peel_buf_only(nl, vb);
+        if fast_masks.may_reach_async(p, dst_dom) {
+            return DomSet::empty();
+        }
+        let Some(BitDriver::CellOut { cell_id, .. }) = nl.driver_of(p) else {
+            return DomSet::empty();
+        };
+        if !nl.cell(cell_id).kind.is_flop() {
+            return DomSet::empty();
+        }
+        match ff_cid {
+            None => ff_cid = Some(cell_id),
+            Some(prev) if prev == cell_id => {}
+            Some(_) => return DomSet::empty(),
+        }
+    }
+    let cid = ff_cid.unwrap();
+    let Some(ff) = nl.cell(cid).ff_info.as_ref() else {
+        return DomSet::empty();
+    };
+    if ff.q_bits.len() != n || ff.d_bits.len() != n || ff.arst_values.len() != n {
+        return DomSet::empty();
+    }
+    let mut subst: HashMap<BitId, bool> = HashMap::with_capacity(n);
+    let mut rst_vals: Vec<bool> = Vec::with_capacity(n);
+    for (i, &qb) in ff.q_bits.iter().enumerate() {
+        let Some(rv) = ff.arst_values[i] else {
+            return DomSet::empty();
+        };
+        subst.insert(peel_buf_only(nl, qb), rv);
+        rst_vals.push(rv);
+    }
+    // Verify that staying in `R` forces `var == C` (if `!is_ne`) or `var != C` (if `is_ne`) to 0.
+    let eq_rst = var_bits.iter().zip(const_ones.iter()).all(|(&vb, &c1)| {
+        subst.get(&peel_buf_only(nl, vb)).copied() == Some(c1)
+    });
+    if is_ne && !eq_rst {
+        return DomSet::empty();
+    }
+    if !is_ne && eq_rst {
+        return DomSet::empty();
+    }
+
+    // Check 1: `EN(Q = R)` forced inactive by a clean synchronized qualifier.
+    let mut res = DomSet::empty();
+    if let Some(en_b) = ff.en_bit.filter(|b| !b.is_const()) {
+        let m_en = conj_clean_mask_under_subst(
+            nl,
+            en_b,
+            &subst,
+            dst_dom,
+            syncs,
+            fast_masks,
+            out,
+            !ff.en_active_high,
+            12,
+        );
+        res = res.union_with(&m_en);
+    }
+
+    // Check 2: every non-reset bit of `D(Q = R)` forced back to `R[i]` by clean qualifiers.
+    let mut d_acc: Option<(DomSet, BTreeMap<DomainId, BTreeSet<String>>)> = None;
+    let mut d_ok = true;
+    for i in 0..n {
+        let db = ff.d_bits[i];
+        let rv = rst_vals[i];
+        if let Some(cv) = eval_const_under_subst(nl, db, &subst, 6) {
+            if cv != rv {
+                d_ok = false;
+                break;
+            }
+            continue;
+        }
+        let mut q = BTreeMap::new();
+        let m = conj_clean_mask_under_subst(
+            nl, db, &subst, dst_dom, syncs, fast_masks, &mut q, rv, 12,
+        );
+        if m.is_empty() {
+            d_ok = false;
+            break;
+        }
+        d_acc = match d_acc.take() {
+            None => Some((m, q)),
+            Some((am, aq)) => {
+                let mut mq = BTreeMap::new();
+                let inter = intersect_mask_qualifiers(am, aq, m, q, &mut mq);
+                if inter.is_empty() {
+                    d_ok = false;
+                    break;
+                }
+                Some((inter, mq))
+            }
+        };
+    }
+    if d_ok {
+        if let Some((m, q)) = d_acc {
+            for (d, names) in q {
+                if m.contains(d) {
+                    out.entry(d).or_default().extend(names);
+                }
+            }
+            res = res.union_with(&m);
+        }
+    }
+    res
 }
 
 /// Helper to intersect two domain qualifier masks and merge only surviving domain names.
@@ -1401,7 +1906,7 @@ fn conj_clean_mask_bit_budget(
             if let Some(a_bits) = cell.input_bits("A") {
                 if a_bits.len() == out_width {
                     if let Some(&ab) = a_bits.get(bit_pos as usize) {
-                        return conj_clean_mask_bit(
+                        return conj_clean_mask_bit_budget(
                             nl,
                             ab,
                             dst_dom,
@@ -1410,6 +1915,7 @@ fn conj_clean_mask_bit_budget(
                             mask_qual_names,
                             !force_one,
                             depth - 1,
+                            flop_budget,
                         );
                     }
                 }
@@ -1419,7 +1925,7 @@ fn conj_clean_mask_bit_budget(
         "$logic_not" => {
             if let Some(a_bits) = cell.input_bits("A") {
                 if a_bits.len() == 1 {
-                    return conj_clean_mask_bit(
+                    return conj_clean_mask_bit_budget(
                         nl,
                         a_bits[0],
                         dst_dom,
@@ -1428,6 +1934,7 @@ fn conj_clean_mask_bit_budget(
                         mask_qual_names,
                         !force_one,
                         depth - 1,
+                        flop_budget,
                     );
                 }
             }
@@ -1775,7 +2282,7 @@ fn conj_clean_mask_bit_budget(
             let items: Vec<(BitId, bool)> = a_bits.iter().map(|&b| (b, force_one)).collect();
             // `!force_one`: force `&A == 0` -> any bit forced to 0 (union).
             // `force_one`:  force `&A == 1` -> all bits forced to 1 (intersection).
-            eval_nary_conj_mask(
+            eval_nary_conj_mask_budget(
                 nl,
                 &items,
                 !force_one,
@@ -1784,6 +2291,7 @@ fn conj_clean_mask_bit_budget(
                 fast_masks,
                 mask_qual_names,
                 depth - 1,
+                flop_budget,
             )
         }
         "$reduce_or" | "$reduce_bool" => {
@@ -1793,7 +2301,7 @@ fn conj_clean_mask_bit_budget(
             let items: Vec<(BitId, bool)> = a_bits.iter().map(|&b| (b, force_one)).collect();
             // `!force_one`: force `|A == 0` -> all bits forced to 0 (intersection).
             // `force_one`:  force `|A == 1` -> any bit forced to 1 (union).
-            eval_nary_conj_mask(
+            eval_nary_conj_mask_budget(
                 nl,
                 &items,
                 force_one,
@@ -1802,6 +2310,7 @@ fn conj_clean_mask_bit_budget(
                 fast_masks,
                 mask_qual_names,
                 depth - 1,
+                flop_budget,
             )
         }
         "$eq" | "$eqx" => {
@@ -1814,7 +2323,7 @@ fn conj_clean_mask_bit_budget(
                     .zip(const_ones.iter())
                     .map(|(&b, &c1)| (b, if force_one { c1 } else { !c1 }))
                     .collect();
-                return eval_nary_conj_mask(
+                let m = eval_nary_conj_mask_budget(
                     nl,
                     &items,
                     !force_one,
@@ -1823,6 +2332,20 @@ fn conj_clean_mask_bit_budget(
                     fast_masks,
                     mask_qual_names,
                     depth - 1,
+                    flop_budget,
+                );
+                if !m.is_empty() || force_one || flop_budget == 0 {
+                    return m;
+                }
+                return eval_fsm_leave_reset_mask(
+                    nl,
+                    &var_bits,
+                    &const_ones,
+                    false,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    mask_qual_names,
                 );
             }
             if force_one && !fast_masks.may_reach_async(p, dst_dom) {
@@ -1841,7 +2364,7 @@ fn conj_clean_mask_bit_budget(
                     .zip(const_ones.iter())
                     .map(|(&b, &c1)| (b, if force_one { !c1 } else { c1 }))
                     .collect();
-                return eval_nary_conj_mask(
+                let m = eval_nary_conj_mask_budget(
                     nl,
                     &items,
                     force_one,
@@ -1850,6 +2373,20 @@ fn conj_clean_mask_bit_budget(
                     fast_masks,
                     mask_qual_names,
                     depth - 1,
+                    flop_budget,
+                );
+                if !m.is_empty() || force_one || flop_budget == 0 {
+                    return m;
+                }
+                return eval_fsm_leave_reset_mask(
+                    nl,
+                    &var_bits,
+                    &const_ones,
+                    true,
+                    dst_dom,
+                    syncs,
+                    fast_masks,
+                    mask_qual_names,
                 );
             }
             if !force_one && !fast_masks.may_reach_async(p, dst_dom) {
@@ -1890,7 +2427,25 @@ fn conj_clean_mask_bit_budget(
                 // no self-hold feedback (`!hold.is_enabled`), ensuring multi-bit counters cannot pass.
                 if flop_budget > 0 && cell.kind.is_flop() && depth > 1 {
                     if let Some(ref ff) = cell.ff_info {
-                        if ff.q_bits.len() > 1 {
+                        if ff.q_bits.len() == 1 {
+                            if let Some(rv) = ff.arst_values.first().copied().flatten() {
+                                if rv == force_one {
+                                    let fsm_m = eval_fsm_leave_reset_mask(
+                                        nl,
+                                        &[p],
+                                        &[rv],
+                                        true,
+                                        dst_dom,
+                                        syncs,
+                                        fast_masks,
+                                        mask_qual_names,
+                                    );
+                                    if !fsm_m.is_empty() {
+                                        return fsm_m;
+                                    }
+                                }
+                            }
+                        } else if ff.q_bits.len() > 1 {
                             let hold = crate::structural::sync_detect::peel_hold_mux(
                                 nl,
                                 cell_id,

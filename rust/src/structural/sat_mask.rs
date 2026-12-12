@@ -576,6 +576,12 @@ fn is_supported_sat_cell(cell: &Cell) -> bool {
             let b_len = cell.input_bits("B").map(|v| v.len()).unwrap_or(0);
             a_len > 0 && a_len <= 64 && b_len > 0 && b_len <= 6
         }
+        "$add" => {
+            let a_len = cell.input_bits("A").map(|v| v.len()).unwrap_or(0);
+            let b_len = cell.input_bits("B").map(|v| v.len()).unwrap_or(0);
+            let y_len = cell.output_bits("Y").map(|v| v.len()).unwrap_or(0);
+            a_len > 0 && a_len <= 32 && b_len > 0 && b_len <= 32 && y_len > 0
+        }
         _ => matches!(
             cell.kind,
             CellKind::Buf | CellKind::Not | CellKind::Mux | CellKind::Pmux | CellKind::Bmux | CellKind::Bwmux
@@ -668,6 +674,16 @@ fn cell_used_inputs(cell: &Cell, bit_pos: usize) -> Vec<BitId> {
             for pin in ["S", "A", "B"] {
                 if let Some(&b) = cell.input_bits(pin).and_then(|v| v.get(bit_pos)) {
                     out.push(b);
+                }
+            }
+        }
+        _ if cell.type_name == "$add" => {
+            for pin in ["A", "B"] {
+                if let Some(bits) = cell.input_bits(pin) {
+                    if !bits.is_empty() {
+                        let take = (bit_pos + 1).min(bits.len());
+                        out.extend_from_slice(&bits[..take]);
+                    }
                 }
             }
         }
@@ -846,6 +862,51 @@ fn encode_cell_bit(
                 eq_all
             })
         }
+        "$add" => {
+            let a = cell.input_bits("A")?;
+            let b = cell.input_bits("B")?;
+            if a.is_empty() || a.len() > 32 || b.is_empty() || b.len() > 32 || bit_pos >= 32 {
+                return None;
+            }
+            let a_signed = cell
+                .parameters
+                .get("A_SIGNED")
+                .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+                .unwrap_or(0)
+                != 0;
+            let b_signed = cell
+                .parameters
+                .get("B_SIGNED")
+                .and_then(|s| crate::ir::netlist::parse_yosys_bitstring_u64(s))
+                .unwrap_or(0)
+                != 0;
+            let mut carry = LIT_FALSE;
+            let mut sum = LIT_FALSE;
+            for i in 0..=bit_pos {
+                let la = if let Some(&ab) = a.get(i) {
+                    get_lit(sat, ab)
+                } else if a_signed {
+                    get_lit(sat, *a.last()?)
+                } else {
+                    LIT_FALSE
+                };
+                let lb = if let Some(&bb) = b.get(i) {
+                    get_lit(sat, bb)
+                } else if b_signed {
+                    get_lit(sat, *b.last()?)
+                } else {
+                    LIT_FALSE
+                };
+                let axorb = sat.mk_xor2(la, lb);
+                sum = sat.mk_xor2(axorb, carry);
+                if i < bit_pos {
+                    let ab_and = sat.mk_and2(la, lb);
+                    let c_and = sat.mk_and2(carry, axorb);
+                    carry = sat.mk_or2(ab_and, c_and);
+                }
+            }
+            Some(sum)
+        }
         "$shiftx" => {
             let a = cell.input_bits("A")?;
             let b = cell.input_bits("B")?;
@@ -973,11 +1034,79 @@ pub(crate) fn sat_prove_control_masked(
         }
     };
 
-    enqueue_bit(ctrl_bit, &mut cone_bits, &mut queue);
-    for &(gb, _) in outer_guards {
-        if !fast_masks.may_reach_async(gb, dst_dom) {
-            enqueue_bit(gb, &mut cone_bits, &mut queue);
+    // Soundly extract clean implied guards from `outer_guards`: if an outer guard itself
+    // touches async logic (e.g. `EN = grant_vc_oh & (vc_type != BODY)`), flatten its implied
+    // AND/OR conjuncts so clean local qualifiers like `grant_vc_oh` are still enforced.
+    let mut clean_outer_guards: Vec<(BitId, bool)> = Vec::new();
+    {
+        let mut gstack: Vec<(BitId, bool, usize)> = outer_guards
+            .iter()
+            .map(|&(gb, act)| (gb, act, 0))
+            .collect();
+        let mut gseen: HashSet<(BitId, bool)> = HashSet::new();
+        while let Some((gb, act, d)) = gstack.pop() {
+            let p = peel_buf_only(nl, gb);
+            if p.is_const() || !gseen.insert((p, act)) {
+                continue;
+            }
+            if !fast_masks.may_reach_async(p, dst_dom) {
+                clean_outer_guards.push((p, act));
+                continue;
+            }
+            if d >= 6 {
+                continue;
+            }
+            if let Some(BitDriver::CellOut {
+                cell_id, bit_pos, ..
+            }) = nl.driver_of(p)
+            {
+                let c = nl.cell(cell_id);
+                let pos = bit_pos as usize;
+                match (c.type_name.as_str(), act) {
+                    ("$reduce_and", true) | ("$reduce_or" | "$reduce_bool", false) => {
+                        if let Some(a) = c.input_bits("A") {
+                            for &ib in a {
+                                gstack.push((ib, act, d + 1));
+                            }
+                        }
+                    }
+                    ("$and" | "$_AND_", true) | ("$or" | "$_OR_", false) => {
+                        for pin in ["A", "B"] {
+                            if let Some(&ib) = c.input_bits(pin).and_then(|v| v.get(pos)) {
+                                gstack.push((ib, act, d + 1));
+                            }
+                        }
+                    }
+                    ("$logic_and", true) | ("$logic_or", false) => {
+                        for pin in ["A", "B"] {
+                            if let Some(bits) = c.input_bits(pin) {
+                                if bits.len() == 1 {
+                                    gstack.push((bits[0], act, d + 1));
+                                }
+                            }
+                        }
+                    }
+                    ("$not" | "$_NOT_", _) => {
+                        if let Some(&ib) = c.input_bits("A").and_then(|v| v.get(pos)) {
+                            gstack.push((ib, !act, d + 1));
+                        }
+                    }
+                    ("$logic_not", _) => {
+                        if let Some(bits) = c.input_bits("A") {
+                            if bits.len() == 1 {
+                                gstack.push((bits[0], !act, d + 1));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
+    }
+
+    enqueue_bit(ctrl_bit, &mut cone_bits, &mut queue);
+    for &(gb, _) in &clean_outer_guards {
+        enqueue_bit(gb, &mut cone_bits, &mut queue);
     }
 
     while let Some(bit) = queue.pop_front() {
@@ -1020,12 +1149,7 @@ pub(crate) fn sat_prove_control_masked(
     let mut topo: Vec<BitId> = Vec::with_capacity(cone_bits.len());
     let mut state: HashMap<BitId, u8> = HashMap::with_capacity(cone_bits.len());
     let roots: Vec<BitId> = std::iter::once(ctrl_bit)
-        .chain(
-            outer_guards
-                .iter()
-                .filter(|&&(gb, _)| !fast_masks.may_reach_async(gb, dst_dom))
-                .map(|&(gb, _)| gb),
-        )
+        .chain(clean_outer_guards.iter().map(|&(gb, _)| gb))
         .collect();
 
     for root in roots {
@@ -1172,11 +1296,9 @@ pub(crate) fn sat_prove_control_masked(
     }
 
     // Assert clean outer guards active.
-    for &(gb, active_when_one) in outer_guards {
-        if !fast_masks.may_reach_async(gb, dst_dom) {
-            if let Some(&lg) = lit0.get(&gb) {
-                sat.add_clause(&[if active_when_one { lg } else { neg_lit(lg) }]);
-            }
+    for &(gb, active_when_one) in &clean_outer_guards {
+        if let Some(&lg) = lit0.get(&gb) {
+            sat.add_clause(&[if active_when_one { lg } else { neg_lit(lg) }]);
         }
     }
 
