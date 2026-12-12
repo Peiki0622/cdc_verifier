@@ -263,7 +263,7 @@ struct PayloadAgg {
     src_loc: Option<String>,
 }
 
-struct UnsyncDomainMasks {
+pub(crate) struct UnsyncDomainMasks {
     words: usize,
     bit_mask: Vec<u64>,
     async_peers: Vec<u64>,
@@ -271,7 +271,7 @@ struct UnsyncDomainMasks {
 
 impl UnsyncDomainMasks {
     #[inline]
-    fn may_reach_async(&self, bit: BitId, dst_dom: DomainId) -> bool {
+    pub(crate) fn may_reach_async(&self, bit: BitId, dst_dom: DomainId) -> bool {
         if bit.is_const() {
             return false;
         }
@@ -541,6 +541,7 @@ fn compute_unsync_domain_masks(
 
 #[derive(Debug, Clone)]
 struct ForeignSource {
+    leaf_bit: BitId,
     src_bit: Option<BitId>,
     src_domain: DomainId,
     src_name: String,
@@ -565,6 +566,10 @@ fn analyze_flop_chunk(
 ) -> ChunkAcc {
     let dm = &setup.domain_map;
     let mut acc = ChunkAcc::default();
+    // Chunk-level cache for bounded SAT control-cone masking queries:
+    // `(ctrl_bit, outer_guards, src_dom, leaf_bit) -> Some(qualifiers)` if masked, else `None`.
+    let mut sat_mask_cache: HashMap<(BitId, Vec<(BitId, bool)>, DomainId, BitId), Option<Vec<String>>> =
+        HashMap::new();
 
     for &dst_cid in flop_chunk {
         let Some((dst_dom, dst_edge)) = single_flop_domain(setup, dst_cid) else {
@@ -589,8 +594,12 @@ fn analyze_flop_chunk(
             let hold = peel_hold_mux(nl, dst_cid, bit_pos);
 
             let mut enable_qualifiers: BTreeMap<DomainId, BTreeSet<String>> = BTreeMap::new();
-            let mut enable_foreign_sources: Vec<(BitId, ForeignSource, Option<BTreeSet<String>>)> =
-                Vec::new();
+            let mut enable_foreign_sources: Vec<(
+                BitId,
+                ForeignSource,
+                Option<BTreeSet<String>>,
+                Vec<(BitId, bool)>,
+            )> = Vec::new();
             let mut srst_qualified = false;
             let eval_path_guards =
                 |guards: &[(BitId, bool)]| -> BTreeMap<DomainId, BTreeSet<String>> {
@@ -623,14 +632,16 @@ fn analyze_flop_chunk(
                         }
                         srcs
                     });
-                    let gmap = hold
-                        .enable_guards
-                        .get(idx)
-                        .map(|g| eval_path_guards(g))
-                        .unwrap_or_default();
+                    let raw_guards = hold.enable_guards.get(idx).cloned().unwrap_or_default();
+                    let gmap = eval_path_guards(&raw_guards);
                     for fs in cached.iter() {
                         let outer_q = gmap.get(&fs.src_domain).cloned();
-                        enable_foreign_sources.push((en_bit, fs.clone(), outer_q));
+                        enable_foreign_sources.push((
+                            en_bit,
+                            fs.clone(),
+                            outer_q,
+                            raw_guards.clone(),
+                        ));
                     }
                 }
             }
@@ -651,13 +662,11 @@ fn analyze_flop_chunk(
                         }
                         srcs
                     });
-                    let mut gmap = hold
-                        .srst_guards
-                        .get(idx)
-                        .map(|g| eval_path_guards(g))
-                        .unwrap_or_default();
+                    let mut raw_guards = hold.srst_guards.get(idx).cloned().unwrap_or_default();
+                    let mut gmap = eval_path_guards(&raw_guards);
                     if en_gates_srst {
                         if let Some(en_b) = ff.en_bit.filter(|b| !b.is_const()) {
+                            raw_guards.push((en_b, ff.en_active_high));
                             let _ = conj_clean_mask_bit(
                                 nl,
                                 en_b,
@@ -672,7 +681,78 @@ fn analyze_flop_chunk(
                     }
                     for fs in cached.iter() {
                         let outer_q = gmap.get(&fs.src_domain).cloned();
-                        enable_foreign_sources.push((sr_bit, fs.clone(), outer_q));
+                        enable_foreign_sources.push((
+                            sr_bit,
+                            fs.clone(),
+                            outer_q,
+                            raw_guards.clone(),
+                        ));
+                    }
+                }
+            }
+
+            // Batch SAT non-interference fallback for any syntactically unmasked control-cone
+            // foreign sources (e.g. multi-domain crosspoint FIFO muxed by a round-robin arbiter,
+            // or 2-way merge mux `pick0 ? s0 : s1` conjoined with `pop = pick0 | pick1`).
+            {
+                let mut unmasked_groups: HashMap<(BitId, Vec<(BitId, bool)>, DomainId), Vec<BitId>> =
+                    HashMap::new();
+                for (ctrl_bit, fs, outer_quals, raw_guards) in &enable_foreign_sources {
+                    if fs.is_static {
+                        continue;
+                    }
+                    let syntactically_masked = !fs.masked_by_qualifiers.is_empty()
+                        || outer_quals.as_ref().is_some_and(|s| !s.is_empty());
+                    if syntactically_masked {
+                        continue;
+                    }
+                    let key = (*ctrl_bit, raw_guards.clone(), fs.src_domain, fs.leaf_bit);
+                    if sat_mask_cache.contains_key(&key) {
+                        continue;
+                    }
+                    unmasked_groups
+                        .entry((*ctrl_bit, raw_guards.clone(), fs.src_domain))
+                        .or_default()
+                        .push(fs.leaf_bit);
+                }
+                for ((ctrl_bit, raw_guards, src_dom), mut leaves) in unmasked_groups {
+                    leaves.sort_by_key(|b| b.0);
+                    leaves.dedup();
+                    let leaf_set: HashSet<BitId> = leaves.iter().copied().collect();
+                    let batch_res = crate::structural::sat_mask::sat_prove_control_masked(
+                        nl,
+                        dst_dom,
+                        src_dom,
+                        ctrl_bit,
+                        &raw_guards,
+                        &leaf_set,
+                        syncs,
+                        fast_masks,
+                    );
+                    if batch_res.is_some() || leaves.len() == 1 {
+                        for lb in leaves {
+                            sat_mask_cache.insert(
+                                (ctrl_bit, raw_guards.clone(), src_dom, lb),
+                                batch_res.clone(),
+                            );
+                        }
+                    } else {
+                        // Batch was SAT/Unknown with multiple leaves: check each leaf individually
+                        // so masked FIFOs are not blamed when a sibling FIFO from `src_dom` leaks.
+                        for lb in leaves {
+                            let single: HashSet<BitId> = std::iter::once(lb).collect();
+                            let res = crate::structural::sat_mask::sat_prove_control_masked(
+                                nl,
+                                dst_dom,
+                                src_dom,
+                                ctrl_bit,
+                                &raw_guards,
+                                &single,
+                                syncs,
+                                fast_masks,
+                            );
+                            sat_mask_cache.insert((ctrl_bit, raw_guards.clone(), src_dom, lb), res);
+                        }
                     }
                 }
             }
@@ -699,7 +779,7 @@ fn analyze_flop_chunk(
                         )
                     }
                 };
-            for (ctrl_bit, fs, outer_quals) in &enable_foreign_sources {
+            for (ctrl_bit, fs, outer_quals, raw_guards) in &enable_foreign_sources {
                 if fs.is_static {
                     continue;
                 }
@@ -723,6 +803,16 @@ fn analyze_flop_chunk(
                         if !masked_quals.contains(q) {
                             masked_quals.push(q.clone());
                         }
+                    }
+                }
+                if masked_quals.is_empty() {
+                    if let Some(Some(sat_qs)) = sat_mask_cache.get(&(
+                        *ctrl_bit,
+                        raw_guards.clone(),
+                        fs.src_domain,
+                        fs.leaf_bit,
+                    )) {
+                        masked_quals.extend(sat_qs.iter().cloned());
                     }
                 }
                 if !masked_quals.is_empty() {
@@ -1049,7 +1139,7 @@ fn collect_clean_mask_qualifiers(
 /// If an `$eq` / `$ne` / `$eqx` / `$nex` cell compares one variable operand against an all-0/1
 /// constant operand (with any extra high bits on the wider constant side equal to 0 for unsigned
 /// comparison), return `(var_pin_name, var_bits, const_ones)` of equal length.
-fn const_cmp_operands<'a>(
+pub(crate) fn const_cmp_operands<'a>(
     nl: &Netlist,
     cell: &'a crate::ir::netlist::Cell,
 ) -> Option<(&'static str, &'a [BitId], Vec<bool>)> {
@@ -1821,6 +1911,7 @@ fn trace_foreign_sources(
                 push_leaf(
                     bit,
                     ForeignSource {
+                        leaf_bit: bit,
                         src_bit: Some(bit),
                         src_domain: tail_dom,
                         src_name: nl.bit_label(bit),
@@ -1852,6 +1943,7 @@ fn trace_foreign_sources(
                         push_leaf(
                             bit,
                             ForeignSource {
+                                leaf_bit: bit,
                                 src_bit: Some(bit),
                                 src_domain: src_dom,
                                 src_name: name,
@@ -1896,6 +1988,7 @@ fn trace_foreign_sources(
                             push_leaf(
                                 bit,
                                 ForeignSource {
+                                    leaf_bit: bit,
                                     src_bit: Some(bit),
                                     src_domain: src_dom,
                                     src_name: name,
@@ -1943,6 +2036,7 @@ fn trace_foreign_sources(
                                         push_leaf(
                                             bit,
                                             ForeignSource {
+                                                leaf_bit: bit,
                                                 src_bit: Some(bit),
                                                 src_domain: rd_dom,
                                                 src_name: nl.bit_label(bit),
@@ -1991,6 +2085,7 @@ fn trace_foreign_sources(
                                             push_leaf(
                                                 bit,
                                                 ForeignSource {
+                                                    leaf_bit: bit,
                                                     src_bit: None,
                                                     src_domain: src_dom,
                                                     src_name: mem.memid.clone(),

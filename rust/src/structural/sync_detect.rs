@@ -2739,7 +2739,9 @@ fn infer_primitive_domains(
 }
 
 /// Forward-propagate interned `(src_domain, group_id, comb_only)` qualifiers from sync chain tails
-/// through narrow control combinational logic (width <= 8) and at most 1 local control FF hop.
+/// through narrow control combinational logic (width <= 8), up to 2 pure pass-through pipeline FF
+/// stages (preserving `comb_only = true` so `s3_a <= s2_a; s3_b <= s2_b; y <= s3_a & s3_b` cannot
+/// hide `CDC-006` reconvergence), and at most 1 general local control FF hop (`comb_only = false`).
 fn propagate_sync_qualifiers(
     nl: &Netlist,
     setup: &SetupResult,
@@ -2748,7 +2750,11 @@ fn propagate_sync_qualifiers(
     let mut group_names: Vec<String> = Vec::new();
     let mut group_id_map: HashMap<String, u32> = HashMap::new();
     let mut bit_groups: Vec<Vec<(DomainId, u32, bool)>> = vec![Vec::new(); nl.num_bits];
-    let mut queue: VecDeque<(BitId, DomainId, DomainId, u32, u8)> = VecDeque::new();
+    // Queue entries: `(bit, src_d, dst_d, gid, ff_hops, comb_only, pure_sync, pipe_hops)`
+    // `pure_sync` stays `true` only along direct sync-tail -> buf/not -> pure pass-through FF
+    // paths (never after multi-input combinational logic), so `s3_a <= s2_a; s3_b <= s2_b;
+    // y <= s3_a & s3_b` is caught as `CDC-006` without duplicating already-reconverged flops.
+    let mut queue: VecDeque<(BitId, DomainId, DomainId, u32, u8, bool, bool, u8)> = VecDeque::new();
 
     let insert_entry = |list: &mut Vec<(DomainId, u32, bool)>,
                         src_d: DomainId,
@@ -2775,15 +2781,17 @@ fn propagate_sync_qualifiers(
             id
         });
         if insert_entry(&mut bit_groups[tail_bit.index()], src_d, gid, true) {
-            queue.push_back((tail_bit, src_d, dst_d, gid, 0));
+            queue.push_back((tail_bit, src_d, dst_d, gid, 0, true, true, 0));
         }
     }
 
-    while let Some((bit, src_d, dst_d, gid, ff_hops)) = queue.pop_front() {
-        let comb_only = ff_hops == 0;
+    while let Some((bit, src_d, dst_d, gid, ff_hops, comb_only, pure_sync, pipe_hops)) =
+        queue.pop_front()
+    {
         for sink in nl.sinks_of(bit) {
             let cell = nl.cell(sink.cell_id);
             if cell.kind.is_combinational() {
+                let next_pure = pure_sync && matches!(cell.kind, CellKind::Buf | CellKind::Not);
                 for (_, out_bits) in &cell.outputs {
                     // Qualifiers are control signals (<= 8 bits); do not flood wide data buses.
                     if out_bits.len() > 8 {
@@ -2794,24 +2802,61 @@ fn propagate_sync_qualifiers(
                             continue;
                         }
                         if insert_entry(&mut bit_groups[ob.index()], src_d, gid, comb_only) {
-                            queue.push_back((ob, src_d, dst_d, gid, ff_hops));
+                            queue.push_back((
+                                ob, src_d, dst_d, gid, ff_hops, comb_only, next_pure, pipe_hops,
+                            ));
                         }
                     }
                 }
             } else if cell.kind.is_flop()
-                && ff_hops == 0
                 && single_flop_domain(setup, sink.cell_id)
                     .map(|(d, _)| d == dst_d)
                     .unwrap_or(false)
             {
                 if let Some(ref ff) = cell.ff_info {
-                    if ff.q_bits.len() <= 8 {
+                    // Check per-lane pure pass-through / inverted pipeline delay register (`s3 <= s2`):
+                    // unenabled, no active sync reset, fed directly from a `pure_sync` sync-tail wire.
+                    // Preserves `comb_only = true` for up to 2 pipeline hops so adding a local pipeline
+                    // register cannot mask `CDC-006` reconvergence skew.
+                    let unenabled_no_srst = ff.en_bit.is_none_or(|en| {
+                        crate::setup::reset_tree::eval_const_bit(nl, en) == Some(ff.en_active_high)
+                    }) && ff.sync_rst_bit.is_none_or(|sr| {
+                        crate::setup::reset_tree::eval_const_bit(nl, sr)
+                            == Some(!ff.sync_rst_active_high)
+                    });
+                    let mut handled_passthrough = false;
+                    if comb_only && pure_sync && pipe_hops < 2 && unenabled_no_srst {
+                        let w = ff.d_bits.len().min(ff.q_bits.len());
+                        for pos in 0..w {
+                            if peel_buf_only(nl, ff.d_bits[pos]) == bit {
+                                let qb = ff.q_bits[pos];
+                                if !qb.is_const()
+                                    && insert_entry(&mut bit_groups[qb.index()], src_d, gid, true)
+                                {
+                                    queue.push_back((
+                                        qb,
+                                        src_d,
+                                        dst_d,
+                                        gid,
+                                        ff_hops,
+                                        true,
+                                        true,
+                                        pipe_hops + 1,
+                                    ));
+                                }
+                                handled_passthrough = true;
+                            }
+                        }
+                    }
+                    if !handled_passthrough && ff_hops == 0 && ff.q_bits.len() <= 8 {
                         for &qb in &ff.q_bits {
                             if qb.is_const() {
                                 continue;
                             }
                             if insert_entry(&mut bit_groups[qb.index()], src_d, gid, false) {
-                                queue.push_back((qb, src_d, dst_d, gid, 1));
+                                queue.push_back((
+                                    qb, src_d, dst_d, gid, 1, false, false, pipe_hops,
+                                ));
                             }
                         }
                     }

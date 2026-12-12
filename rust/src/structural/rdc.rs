@@ -217,10 +217,11 @@ fn trace_ctrl_rec(
             }
         }
     }
-    // Glitch-free async-assert / sync-deassert bypass gate (`rst_n & rst_sync_q` / `rst | rst_sync_q`)
-    // where `rst_n` is a raw reset port and `rst_sync_q` is stage >= 2 of a valid reset synchronizer
-    // driven by that exact same port with assertion-OR polarity.
-    if let Some((chain_q, bypass_inv)) = match_reset_sync_bypass(nl, chains, b, max_hops) {
+    // Glitch-free async-assert / sync-deassert bypass gate (`rst_n & rst_sync_q`,
+    // `(rst0_n & rst1_n) & rst_sync_q`, or active-high `rst | rst_sync_q`) where raw reset
+    // ports bypass a single stage >= 2 of a valid reset synchronizer driven by a superset of
+    // those exact raw reset ports with assertion-OR polarity.
+    if let Some((chain_q, bypass_inv)) = match_reset_sync_bypass(nl, dm, chains, b, max_hops) {
         t.roots.push((chain_q, parity.map(|p| p ^ bypass_inv)));
         return;
     }
@@ -992,59 +993,22 @@ pub fn evaluate_rdc_rules(
             } else {
                 let hold = crate::structural::sync_detect::peel_hold_mux(nl, cid, pos);
                 if hold.is_enabled && !hold.enable_bits.is_empty() {
-                    // An unreset storage/FIFO-array element whose write enable is gated by
-                    // control logic reset by EVERY untimed reset root active in this clock group
-                    // (e.g. `if (wr_en) mem[wptr] <= d`, including combined-reset domains) is
-                    // standard ASIC/FPGA RAM style and is not a free-running RDC-001 crossing.
-                    let mut en_reset_gated = false;
-                    for &eb in &hold.enable_bits {
-                        if eb.is_const() {
-                            continue;
-                        }
-                        let (_, en_eps) = rdc_seed_cache.entry(eb).or_insert_with(|| {
-                            let trace = trace_backward_cone_with_tracker(
-                                nl,
-                                eb,
-                                ConeLimits {
-                                    max_depth: opts.max_cone_depth,
-                                    max_visited_bits: opts.max_cone_bits,
-                                },
-                                &mut tracker,
-                            );
-                            let eps = trace
-                                .endpoints
-                                .into_iter()
-                                .filter_map(|ep| {
-                                    let EndpointKind::SequentialCell { cell_id: src_cid } = ep.kind
-                                    else {
-                                        return None;
-                                    };
-                                    if !nl.cell(src_cid).kind.is_flop() {
-                                        return None;
-                                    }
-                                    let (src_d, _) = single_flop_domain(setup, src_cid)?;
-                                    if flop_bit_of(nl, ep.bit).map(|(c, _)| c) != Some(src_cid) {
-                                        return None;
-                                    }
-                                    Some((src_cid, src_d, ep.bit))
-                                })
-                                .collect();
-                            (trace.truncated, eps)
-                        });
-                        for &(_, src_d, src_bit) in en_eps.iter() {
-                            if dm.relation(src_d, dst_d) == ClockRelation::Synchronous {
-                                let (en_set, _) = ctx.assert_set(src_bit);
-                                if group_roots.iter().all(|r| en_set.contains(r)) {
-                                    en_reset_gated = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if en_reset_gated {
-                            break;
-                        }
-                    }
-                    if en_reset_gated {
+                    // An unreset storage/FIFO-array element whose write enable is **provably forced
+                    // to its disabled/hold state** whenever ANY untimed reset root active in this
+                    // clock group asserts (verified with exact reset-value polarity through 3-valued
+                    // evaluation of `EN` and self-holding `$mux`/`$pmux` trees) cannot capture a
+                    // reset-assertion glitch and is standard ASIC/FPGA RAM style, not an `RDC-001`
+                    // crossing. Inverted (`!rst_flag_q`) or disjunctive (`push || rst_flag_q`)
+                    // enables fail 3-valued evaluation and remain flagged.
+                    if flop_write_disabled_under_reset(
+                        nl,
+                        setup,
+                        &mut ctx,
+                        dst_d,
+                        &group_roots,
+                        cid,
+                        pos,
+                    ) {
                         continue;
                     }
                 }
@@ -1181,5 +1145,604 @@ fn assertion_is_timed(nl: &Netlist, setup: &SetupResult, root: BitId, dst_d: Dom
                 .unwrap_or(false)
         }
         _ => false,
+    }
+}
+
+/// Return `true` iff unreset storage flop `(cid, pos)` is provably write-disabled (cannot capture
+/// new data) whenever ANY untimed reset root `r ∈ group_roots` asserts.
+fn flop_write_disabled_under_reset(
+    nl: &Netlist,
+    setup: &SetupResult,
+    ctx: &mut RdcCtx<'_>,
+    dst_d: DomainId,
+    group_roots: &BTreeSet<BitId>,
+    cid: CellId,
+    pos: usize,
+) -> bool {
+    let Some(ref ff) = nl.cell(cid).ff_info else {
+        return false;
+    };
+    let (Some(&d_bit), Some(&q_bit)) = (ff.d_bits.get(pos), ff.q_bits.get(pos)) else {
+        return false;
+    };
+    group_roots.iter().all(|&root| {
+        if let Some(en_b) = ff.en_bit.filter(|b| !b.is_const()) {
+            let ev = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, en_b, 16);
+            if ev == Some(!ff.en_active_high) {
+                return true;
+            }
+            if ev != Some(ff.en_active_high)
+                && conj_has_reset_ptr_decode(
+                    nl,
+                    setup,
+                    ctx,
+                    dst_d,
+                    root,
+                    en_b,
+                    ff.en_active_high,
+                    12,
+                )
+            {
+                return true;
+            }
+        }
+        if hold_under_root_assert(nl, setup, ctx, dst_d, root, d_bit, q_bit, 8) {
+            return true;
+        }
+        // Self-holding mux (`if (wr_en && (wptr == 0)) entry <= d;`) lowered without `$dffe`:
+        // accept iff `d_bit` is a direct self-hold mux whose active select is conjunctively
+        // gated by a multi-bit pointer `$eq` reset by `root` (and not forced active in reset).
+        self_hold_mux_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, d_bit, q_bit)
+    })
+}
+
+/// Check if `d_bit` is a self-holding `$mux` (`S ? d : q` or `S ? q : d`) whose active enable
+/// condition `S` is not forced active during `root` assertion and conjunctively contains a
+/// multi-bit address/pointer `$eq(ptr, C)` fully reset by `root`.
+#[allow(clippy::too_many_arguments)]
+fn self_hold_mux_has_reset_ptr_decode(
+    nl: &Netlist,
+    setup: &SetupResult,
+    ctx: &mut RdcCtx<'_>,
+    dst_d: DomainId,
+    root: BitId,
+    d_bit: BitId,
+    q_bit: BitId,
+) -> bool {
+    let p = crate::structural::sync_detect::peel_buf_only(nl, d_bit);
+    let Some(BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    }) = nl.driver_of(p)
+    else {
+        return false;
+    };
+    let cell = nl.cell(cell_id);
+    if cell.kind != CellKind::Mux {
+        return false;
+    }
+    let (Some(&a), Some(&b), Some(&s)) = (
+        cell.input_bits("A").and_then(|v| v.get(bit_pos as usize)),
+        cell.input_bits("B").and_then(|v| v.get(bit_pos as usize)),
+        cell.input_bits("S").and_then(|v| v.first()),
+    ) else {
+        return false;
+    };
+    let active_high = if crate::structural::sync_detect::peel_buf_only(nl, a) == q_bit {
+        true
+    } else if crate::structural::sync_detect::peel_buf_only(nl, b) == q_bit {
+        false
+    } else {
+        return false;
+    };
+    let ev = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, s, 16);
+    ev != Some(active_high)
+        && conj_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, s, active_high, 12)
+}
+
+/// Check whether `bit == active_high` conjunctively requires a multi-bit (`>= 2` bits) constant
+/// address/pointer equality `$eq(ptr, C)` where every bit of `ptr` is driven by synchronous flops
+/// asynchronously reset by `root` (e.g. `wr_en && (wptr_q == 2'd0)` for FIFO slot 0).
+/// Strictly rejects disjunctive (`||`) expressions and inverted 1-bit flags (`!rst_flag_q`).
+#[allow(clippy::too_many_arguments)]
+fn conj_has_reset_ptr_decode(
+    nl: &Netlist,
+    setup: &SetupResult,
+    ctx: &mut RdcCtx<'_>,
+    dst_d: DomainId,
+    root: BitId,
+    bit: BitId,
+    active_high: bool,
+    depth: usize,
+) -> bool {
+    if depth == 0 || bit.is_const() {
+        return false;
+    }
+    let p = crate::structural::sync_detect::peel_buf_only(nl, bit);
+    let Some(BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    }) = nl.driver_of(p)
+    else {
+        return false;
+    };
+    let cell = nl.cell(cell_id);
+    let out_w = cell.output_bits("Y").map(|y| y.len()).unwrap_or(1);
+    match cell.type_name.as_str() {
+        "$not" | "$_NOT_" => cell
+            .input_bits("A")
+            .and_then(|v| v.get(bit_pos as usize))
+            .is_some_and(|&ab| {
+                conj_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, ab, !active_high, depth - 1)
+            }),
+        "$logic_not" => {
+            let Some(a) = cell.input_bits("A") else {
+                return false;
+            };
+            if a.len() == 1 {
+                conj_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, a[0], !active_high, depth - 1)
+            } else if active_high && a.len() >= 2 {
+                // Yosys lowers `ptr == 0` on multi-bit pointers to `$logic_not(ptr)`.
+                let dm = &setup.domain_map;
+                a.iter().all(|&vb| {
+                    let vp = crate::structural::sync_detect::peel_buf_only(nl, vb);
+                    let Some(BitDriver::CellOut { cell_id: fc, .. }) = nl.driver_of(vp) else {
+                        return false;
+                    };
+                    if !nl.cell(fc).kind.is_flop() {
+                        return false;
+                    }
+                    let Some((src_d, _)) = single_flop_domain(setup, fc) else {
+                        return false;
+                    };
+                    if dm.relation(src_d, dst_d) != ClockRelation::Synchronous {
+                        return false;
+                    }
+                    let (aset, _) = ctx.assert_set(vp);
+                    aset.contains(&root)
+                })
+            } else {
+                false
+            }
+        }
+        "$and" | "$_AND_" | "$_ANDNOT_" | "$logic_and" if active_high => {
+            let (ab, bb, b_hi) = if cell.type_name == "$logic_and" {
+                let (Some(a), Some(b)) = (
+                    cell.input_bits("A").filter(|v| v.len() == 1),
+                    cell.input_bits("B").filter(|v| v.len() == 1),
+                ) else {
+                    return false;
+                };
+                (a[0], b[0], true)
+            } else {
+                let (Some(a), Some(b)) = (
+                    cell.input_bits("A").filter(|v| v.len() == out_w),
+                    cell.input_bits("B").filter(|v| v.len() == out_w),
+                ) else {
+                    return false;
+                };
+                let (Some(&ab), Some(&bb)) = (a.get(bit_pos as usize), b.get(bit_pos as usize))
+                else {
+                    return false;
+                };
+                (ab, bb, cell.type_name != "$_ANDNOT_")
+            };
+            conj_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, ab, true, depth - 1)
+                || conj_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, bb, b_hi, depth - 1)
+        }
+        "$reduce_and" if active_high => cell.input_bits("A").is_some_and(|a| {
+            a.iter()
+                .any(|&ab| conj_has_reset_ptr_decode(nl, setup, ctx, dst_d, root, ab, true, depth - 1))
+        }),
+        "$eq" | "$eqx" if active_high => {
+            let Some((_, var_bits, _)) = crate::structural::rules::const_cmp_operands(nl, cell)
+            else {
+                return false;
+            };
+            if var_bits.len() < 2 {
+                return false;
+            }
+            let dm = &setup.domain_map;
+            var_bits.iter().all(|&vb| {
+                let vp = crate::structural::sync_detect::peel_buf_only(nl, vb);
+                let Some(BitDriver::CellOut { cell_id: fc, .. }) = nl.driver_of(vp) else {
+                    return false;
+                };
+                if !nl.cell(fc).kind.is_flop() {
+                    return false;
+                }
+                let Some((src_d, _)) = single_flop_domain(setup, fc) else {
+                    return false;
+                };
+                if dm.relation(src_d, dst_d) != ClockRelation::Synchronous {
+                    return false;
+                }
+                let (aset, _) = ctx.assert_set(vp);
+                aset.contains(&root)
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Return `true` iff `d_bit` provably evaluates to `q_bit` (self-hold) when reset `root` asserts.
+#[allow(clippy::too_many_arguments)]
+fn hold_under_root_assert(
+    nl: &Netlist,
+    setup: &SetupResult,
+    ctx: &mut RdcCtx<'_>,
+    dst_d: DomainId,
+    root: BitId,
+    d_bit: BitId,
+    q_bit: BitId,
+    depth: usize,
+) -> bool {
+    let p = crate::structural::sync_detect::peel_buf_only(nl, d_bit);
+    if p == q_bit {
+        return true;
+    }
+    if depth == 0 || p.is_const() {
+        return false;
+    }
+    let Some(BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    }) = nl.driver_of(p)
+    else {
+        return false;
+    };
+    let cell = nl.cell(cell_id);
+    let out_w = cell.output_bits("Y").map(|y| y.len()).unwrap_or(1);
+    match cell.kind {
+        CellKind::Mux => {
+            let (Some(a), Some(b), Some(s)) = (
+                cell.input_bits("A")
+                    .and_then(|v| v.get(bit_pos as usize))
+                    .copied(),
+                cell.input_bits("B")
+                    .and_then(|v| v.get(bit_pos as usize))
+                    .copied(),
+                cell.input_bits("S").and_then(|v| v.first()).copied(),
+            ) else {
+                return false;
+            };
+            match eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, s, 16) {
+                Some(false) => hold_under_root_assert(nl, setup, ctx, dst_d, root, a, q_bit, depth - 1),
+                Some(true) => hold_under_root_assert(nl, setup, ctx, dst_d, root, b, q_bit, depth - 1),
+                None => {
+                    hold_under_root_assert(nl, setup, ctx, dst_d, root, a, q_bit, depth - 1)
+                        && hold_under_root_assert(nl, setup, ctx, dst_d, root, b, q_bit, depth - 1)
+                }
+            }
+        }
+        CellKind::Pmux => {
+            let (Some(s_bits), Some(a_bits), Some(b_bits)) = (
+                cell.input_bits("S"),
+                cell.input_bits("A"),
+                cell.input_bits("B"),
+            ) else {
+                return false;
+            };
+            let lanes = s_bits.len();
+            if lanes == 0 || b_bits.len() != lanes * out_w {
+                return false;
+            }
+            let Some(&ab) = a_bits.get(bit_pos as usize) else {
+                return false;
+            };
+            let mut any_unknown = false;
+            for (lane, &sb) in s_bits.iter().enumerate() {
+                match eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, sb, 16) {
+                    Some(true) => {
+                        let bb = b_bits[lane * out_w + bit_pos as usize];
+                        return hold_under_root_assert(
+                            nl,
+                            setup,
+                            ctx,
+                            dst_d,
+                            root,
+                            bb,
+                            q_bit,
+                            depth - 1,
+                        );
+                    }
+                    Some(false) => {}
+                    None => any_unknown = true,
+                }
+            }
+            if !any_unknown {
+                hold_under_root_assert(nl, setup, ctx, dst_d, root, ab, q_bit, depth - 1)
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Three-valued evaluation (`Some(false) = 0`, `Some(true) = 1`, `None = X`) of `bit` assuming
+/// reset root `root` is asserted: every synchronous flop bit whose `assert_set` contains `root`
+/// takes its known `arst_value`, and `root` itself takes its declared/chain assertion polarity.
+fn eval_bit_when_root_asserts(
+    nl: &Netlist,
+    setup: &SetupResult,
+    ctx: &mut RdcCtx<'_>,
+    dst_d: DomainId,
+    root: BitId,
+    bit: BitId,
+    depth: usize,
+) -> Option<bool> {
+    let p = crate::structural::sync_detect::peel_buf_only(nl, bit);
+    if let Some(v) = p.const_bool() {
+        return Some(v);
+    }
+    let dm = &setup.domain_map;
+    if p == root {
+        if let Some(decl) = dm.declared_resets.get(&root) {
+            return Some(!decl.active_low);
+        }
+        if let Some(ch) = setup
+            .reset_tree
+            .reset_sync_chains
+            .iter()
+            .find(|c| c.output_bit == root)
+        {
+            return Some(ch.output_assert_val);
+        }
+    }
+    let Some(BitDriver::CellOut {
+        cell_id, bit_pos, ..
+    }) = nl.driver_of(p)
+    else {
+        return None;
+    };
+    let cell = nl.cell(cell_id);
+    if cell.kind.is_flop() {
+        let (src_d, _) = single_flop_domain(setup, cell_id)?;
+        if dm.relation(src_d, dst_d) != ClockRelation::Synchronous {
+            return None;
+        }
+        let (aset, _) = ctx.assert_set(p);
+        if aset.contains(&root) {
+            return cell
+                .ff_info
+                .as_ref()
+                .and_then(|ff| ff.arst_values.get(bit_pos as usize).copied().flatten());
+        }
+        return None;
+    }
+    if depth == 0 {
+        return None;
+    }
+    let out_w = cell.output_bits("Y").map(|y| y.len()).unwrap_or(1);
+    let eval_and = |a: Option<bool>, b: Option<bool>| match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    };
+    let eval_or = |a: Option<bool>, b: Option<bool>| match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
+    let eval_reduce_or = |bits: &[BitId], ctx: &mut RdcCtx<'_>| {
+        let mut all_zero = true;
+        for &b in bits {
+            match eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, b, depth - 1) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => all_zero = false,
+            }
+        }
+        if all_zero {
+            Some(false)
+        } else {
+            None
+        }
+    };
+
+    match cell.type_name.as_str() {
+        "$not" | "$_NOT_" => {
+            let ab = *cell.input_bits("A")?.get(bit_pos as usize)?;
+            eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1).map(|v| !v)
+        }
+        "$logic_not" => {
+            let a = cell.input_bits("A")?;
+            eval_reduce_or(a, ctx).map(|v| !v)
+        }
+        "$and" | "$_AND_" | "$_ANDNOT_" | "$_NAND_" => {
+            let ab = *cell
+                .input_bits("A")
+                .filter(|v| v.len() == out_w)?
+                .get(bit_pos as usize)?;
+            let bb = *cell
+                .input_bits("B")
+                .filter(|v| v.len() == out_w)?
+                .get(bit_pos as usize)?;
+            let va = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1);
+            let vb = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, bb, depth - 1);
+            let vb = if cell.type_name == "$_ANDNOT_" {
+                vb.map(|v| !v)
+            } else {
+                vb
+            };
+            let res = eval_and(va, vb);
+            if cell.type_name == "$_NAND_" {
+                res.map(|v| !v)
+            } else {
+                res
+            }
+        }
+        "$logic_and" => {
+            let a = cell.input_bits("A")?;
+            let b = cell.input_bits("B")?;
+            let va = eval_reduce_or(a, ctx);
+            if va == Some(false) {
+                return Some(false);
+            }
+            let vb = eval_reduce_or(b, ctx);
+            eval_and(va, vb)
+        }
+        "$or" | "$_OR_" | "$_ORNOT_" | "$_NOR_" => {
+            let ab = *cell
+                .input_bits("A")
+                .filter(|v| v.len() == out_w)?
+                .get(bit_pos as usize)?;
+            let bb = *cell
+                .input_bits("B")
+                .filter(|v| v.len() == out_w)?
+                .get(bit_pos as usize)?;
+            let va = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1);
+            let vb = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, bb, depth - 1);
+            let vb = if cell.type_name == "$_ORNOT_" {
+                vb.map(|v| !v)
+            } else {
+                vb
+            };
+            let res = eval_or(va, vb);
+            if cell.type_name == "$_NOR_" {
+                res.map(|v| !v)
+            } else {
+                res
+            }
+        }
+        "$logic_or" => {
+            let a = cell.input_bits("A")?;
+            let b = cell.input_bits("B")?;
+            let va = eval_reduce_or(a, ctx);
+            if va == Some(true) {
+                return Some(true);
+            }
+            let vb = eval_reduce_or(b, ctx);
+            eval_or(va, vb)
+        }
+        "$xor" | "$_XOR_" | "$xnor" | "$_XNOR_" => {
+            let ab = *cell
+                .input_bits("A")
+                .filter(|v| v.len() == out_w)?
+                .get(bit_pos as usize)?;
+            let bb = *cell
+                .input_bits("B")
+                .filter(|v| v.len() == out_w)?
+                .get(bit_pos as usize)?;
+            let va = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1)?;
+            let vb = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, bb, depth - 1)?;
+            let res = va ^ vb;
+            Some(if matches!(cell.type_name.as_str(), "$xnor" | "$_XNOR_") {
+                !res
+            } else {
+                res
+            })
+        }
+        "$reduce_xor" | "$reduce_xnor" => {
+            let a = cell.input_bits("A")?;
+            let mut acc = false;
+            for &ab in a {
+                acc ^= eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1)?;
+            }
+            Some(if cell.type_name == "$reduce_xnor" {
+                !acc
+            } else {
+                acc
+            })
+        }
+        "$reduce_and" => {
+            let a = cell.input_bits("A")?;
+            let mut all_one = true;
+            for &ab in a {
+                match eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => all_one = false,
+                }
+            }
+            if all_one {
+                Some(true)
+            } else {
+                None
+            }
+        }
+        "$reduce_or" | "$reduce_bool" => {
+            let a = cell.input_bits("A")?;
+            eval_reduce_or(a, ctx)
+        }
+        "$eq" | "$eqx" | "$ne" | "$nex" => {
+            let a = cell.input_bits("A")?;
+            let b = cell.input_bits("B")?;
+            let max_len = a.len().max(b.len());
+            let mut all_eq = true;
+            for i in 0..max_len {
+                let va = a
+                    .get(i)
+                    .map(|&ab| eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1))
+                    .unwrap_or(Some(false));
+                let vb = b
+                    .get(i)
+                    .map(|&bb| eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, bb, depth - 1))
+                    .unwrap_or(Some(false));
+                match (va, vb) {
+                    (Some(x), Some(y)) if x != y => {
+                        return Some(matches!(cell.type_name.as_str(), "$ne" | "$nex"));
+                    }
+                    (Some(_), Some(_)) => {}
+                    _ => all_eq = false,
+                }
+            }
+            if all_eq {
+                Some(matches!(cell.type_name.as_str(), "$eq" | "$eqx"))
+            } else {
+                None
+            }
+        }
+        _ if cell.kind == CellKind::Mux => {
+            let s = *cell.input_bits("S")?.first()?;
+            let a = *cell.input_bits("A")?.get(bit_pos as usize)?;
+            let b = *cell.input_bits("B")?.get(bit_pos as usize)?;
+            match eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, s, depth - 1) {
+                Some(false) => eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, a, depth - 1),
+                Some(true) => eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, b, depth - 1),
+                None => {
+                    let va = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, a, depth - 1);
+                    let vb = eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, b, depth - 1);
+                    if va.is_some() && va == vb {
+                        va
+                    } else {
+                        None
+                    }
+                }
+            }
+        }
+        _ if cell.kind == CellKind::Pmux => {
+            let s_bits = cell.input_bits("S")?;
+            let a_bits = cell.input_bits("A")?;
+            let b_bits = cell.input_bits("B")?;
+            let lanes = s_bits.len();
+            if lanes == 0 || b_bits.len() != lanes * out_w {
+                return None;
+            }
+            let ab = *a_bits.get(bit_pos as usize)?;
+            let mut any_unknown = false;
+            for (lane, &sb) in s_bits.iter().enumerate() {
+                match eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, sb, depth - 1) {
+                    Some(true) => {
+                        let bb = b_bits[lane * out_w + bit_pos as usize];
+                        return eval_bit_when_root_asserts(
+                            nl,
+                            setup,
+                            ctx,
+                            dst_d,
+                            root,
+                            bb,
+                            depth - 1,
+                        );
+                    }
+                    Some(false) => {}
+                    None => any_unknown = true,
+                }
+            }
+            if !any_unknown {
+                eval_bit_when_root_asserts(nl, setup, ctx, dst_d, root, ab, depth - 1)
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
 }

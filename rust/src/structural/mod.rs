@@ -7,4 +7,5 @@
 pub mod classifier;
 pub mod rdc;
 pub mod rules;
+pub mod sat_mask;
 pub mod sync_detect;

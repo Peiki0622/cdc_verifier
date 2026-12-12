@@ -6009,3 +6009,536 @@ endmodule
         p_for.rdc_findings
     );
 }
+
+#[test]
+fn combined_reset_sync_bypass_accepts_monotone_port_and_rejects_multi_sync_or_data_port() {
+    let good_combined_sv = r#"
+module combined_rst_bypass_good (
+    input  logic clk,
+    input  logic rst_a_n,
+    input  logic rst_b_n,
+    input  logic d_in,
+    output logic q_out,
+    output logic q_sub
+);
+    wire all_rst_n = rst_a_n & rst_b_n;
+    logic [1:0] rst_sync_q;
+    always_ff @(posedge clk or negedge all_rst_n) begin
+        if (!all_rst_n) rst_sync_q <= 2'b00;
+        else            rst_sync_q <= {rst_sync_q[0], 1'b1};
+    end
+    wire dom_rst_n = all_rst_n & rst_sync_q[1];
+    wire sub_rst_n = rst_a_n   & rst_sync_q[1];
+    always_ff @(posedge clk or negedge dom_rst_n) begin
+        if (!dom_rst_n) q_out <= 1'b0;
+        else            q_out <= d_in;
+    end
+    always_ff @(posedge clk or negedge sub_rst_n) begin
+        if (!sub_rst_n) q_sub <= 1'b0;
+        else            q_sub <= d_in;
+    end
+endmodule
+"#;
+    let bad_multi_sync_sv = r#"
+module combined_rst_bypass_two_syncs (
+    input  logic clk,
+    input  logic rst_a_n,
+    input  logic rst_b_n,
+    input  logic d_in,
+    output logic q_out
+);
+    logic [1:0] sync_a, sync_b;
+    always_ff @(posedge clk or negedge rst_a_n) begin
+        if (!rst_a_n) sync_a <= 2'b00;
+        else          sync_a <= {sync_a[0], 1'b1};
+    end
+    always_ff @(posedge clk or negedge rst_b_n) begin
+        if (!rst_b_n) sync_b <= 2'b00;
+        else          sync_b <= {sync_b[0], 1'b1};
+    end
+    wire bad_rst_n = sync_a[1] & sync_b[1];
+    always_ff @(posedge clk or negedge bad_rst_n) begin
+        if (!bad_rst_n) q_out <= 1'b0;
+        else            q_out <= d_in;
+    end
+endmodule
+"#;
+    let bad_data_port_sv = r#"
+module combined_rst_bypass_data_port (
+    input  logic clk,
+    input  logic rst_a_n,
+    input  logic sw_en,
+    input  logic d_in,
+    output logic q_out
+);
+    wire comb_n = rst_a_n & sw_en;
+    logic [1:0] rst_sync_q;
+    always_ff @(posedge clk or negedge comb_n) begin
+        if (!comb_n) rst_sync_q <= 2'b00;
+        else         rst_sync_q <= {rst_sync_q[0], 1'b1};
+    end
+    wire dom_rst_n = comb_n & rst_sync_q[1];
+    always_ff @(posedge clk or negedge dom_rst_n) begin
+        if (!dom_rst_n) q_out <= 1'b0;
+        else            q_out <= d_in;
+    end
+endmodule
+"#;
+    let mk_cfg_ab = |top: &str| {
+        format!(
+            r#"{{
+        "schema_version": "0.1",
+        "top_module": "{top}",
+        "mode": "multi_clock_cdc",
+        "clocks": [{{"port": "clk", "width": 1, "domain_prefix": "CLK", "edge": "posedge"}}],
+        "resets": [
+            {{"port": "rst_a_n", "width": 1, "domain_prefix": "CLK", "active_low": true, "sync_release": false}},
+            {{"port": "rst_b_n", "width": 1, "domain_prefix": "CLK", "active_low": true, "sync_release": false}}
+        ],
+        "port_domain_rules": [
+            {{"port_prefix": "d_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "q_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "sw_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "wr_", "domain_prefix": "CLK"}}
+        ]
+    }}"#
+        )
+    };
+    let mk_cfg_data = |top: &str| {
+        format!(
+            r#"{{
+        "schema_version": "0.1",
+        "top_module": "{top}",
+        "mode": "multi_clock_cdc",
+        "clocks": [{{"port": "clk", "width": 1, "domain_prefix": "CLK", "edge": "posedge"}}],
+        "resets": [
+            {{"port": "rst_a_n", "width": 1, "domain_prefix": "CLK", "active_low": true, "sync_release": false}}
+        ],
+        "port_domain_rules": [
+            {{"port_prefix": "d_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "q_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "sw_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "wr_", "domain_prefix": "CLK"}}
+        ]
+    }}"#
+        )
+    };
+
+    let run_cfg = |name: &str, sv: &str, cfg_json: &str| {
+        let dir = tempfile::Builder::new().prefix("cdc-comb-rst-").tempdir().unwrap();
+        let sv_p = dir.path().join(format!("{name}.sv"));
+        let cfg_p = dir.path().join(format!("{name}.cdc.json"));
+        std::fs::write(&sv_p, sv).unwrap();
+        std::fs::write(&cfg_p, cfg_json).unwrap();
+        let cfg = CdcConfig::load(&cfg_p).unwrap();
+        let out = run_lint(
+            &LintRequest {
+                rtl_files: vec![sv_p],
+                top: Some(name.to_string()),
+                config: Some(cfg),
+                profile: RunProfile::Benchmark,
+                timeout_sec: 30,
+                ..LintRequest::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        (out.plan, out.report)
+    };
+
+    let (p_good, r_good) = run_cfg(
+        "combined_rst_bypass_good",
+        good_combined_sv,
+        &mk_cfg_ab("combined_rst_bypass_good"),
+    );
+    assert!(
+        p_good.rdc_findings.is_empty() && r_good.verdict == Verdict::Pass,
+        "combined declared-reset bypass gate must pass without RDC-003: {:?}",
+        p_good.rdc_findings
+    );
+
+    let (p_two, _) = run_cfg(
+        "combined_rst_bypass_two_syncs",
+        bad_multi_sync_sv,
+        &mk_cfg_ab("combined_rst_bypass_two_syncs"),
+    );
+    assert!(
+        p_two.rdc_findings.iter().any(|f| f.code == "RDC-003"),
+        "AND of two independent reset synchronizer outputs must emit RDC-003: {:?}",
+        p_two.rdc_findings
+    );
+
+    let (p_data, _) = run_cfg(
+        "combined_rst_bypass_data_port",
+        bad_data_port_sv,
+        &mk_cfg_data("combined_rst_bypass_data_port"),
+    );
+    assert!(
+        p_data.rdc_findings.iter().any(|f| f.code == "RDC-003"),
+        "bypass combining a reset port with an ordinary data input port must emit RDC-003: {:?}",
+        p_data.rdc_findings
+    );
+}
+
+#[test]
+fn sat_control_cone_masking_qualifies_multidomain_muxed_fifo_and_catches_unqualified_arm() {
+    let mk_sv = |mod_name: &str, qualify_s1: bool| {
+        let pick1_expr = if qualify_s1 {
+            "f1_avail && !pick0"
+        } else {
+            "!pick0"
+        };
+        format!(
+            r#"
+module {mod_name} (
+    input  logic       s0_clk,
+    input  logic       s0_rst_n,
+    input  logic       s1_clk,
+    input  logic       s1_rst_n,
+    input  logic       m_clk,
+    input  logic       m_rst_n,
+    input  logic       s0_push,
+    input  logic [3:0] s0_seq,
+    input  logic       s1_push,
+    input  logic [3:0] s1_seq,
+    output logic       m_valid_q,
+    output logic [3:0] m_seq_q
+);
+    // S0 async FIFO (depth 4)
+    logic [2:0] w0_bin, w0_gray, r0_bin, r0_gray, w0_s1, w0_s2;
+    logic [3:0] mem0 [0:3];
+    always_ff @(posedge s0_clk) begin
+        if (s0_push) mem0[w0_bin[1:0]] <= s0_seq;
+    end
+    always_ff @(posedge s0_clk or negedge s0_rst_n) begin
+        if (!s0_rst_n) begin
+            w0_bin  <= 3'd0;
+            w0_gray <= 3'd0;
+        end else if (s0_push) begin
+            w0_bin  <= w0_bin + 3'd1;
+            w0_gray <= (w0_bin + 3'd1) ^ ((w0_bin + 3'd1) >> 1);
+        end
+    end
+    always_ff @(posedge m_clk or negedge m_rst_n) begin
+        if (!m_rst_n) begin
+            w0_s1 <= 3'd0;
+            w0_s2 <= 3'd0;
+        end else begin
+            w0_s1 <= w0_gray;
+            w0_s2 <= w0_s1;
+        end
+    end
+    wire f0_avail = (r0_gray != w0_s2);
+    wire [3:0] s0_rdata = mem0[r0_bin[1:0]];
+
+    // S1 async FIFO (depth 4)
+    logic [2:0] w1_bin, w1_gray, r1_bin, r1_gray, w1_s1, w1_s2;
+    logic [3:0] mem1 [0:3];
+    always_ff @(posedge s1_clk) begin
+        if (s1_push) mem1[w1_bin[1:0]] <= s1_seq;
+    end
+    always_ff @(posedge s1_clk or negedge s1_rst_n) begin
+        if (!s1_rst_n) begin
+            w1_bin  <= 3'd0;
+            w1_gray <= 3'd0;
+        end else if (s1_push) begin
+            w1_bin  <= w1_bin + 3'd1;
+            w1_gray <= (w1_bin + 3'd1) ^ ((w1_bin + 3'd1) >> 1);
+        end
+    end
+    always_ff @(posedge m_clk or negedge m_rst_n) begin
+        if (!m_rst_n) begin
+            w1_s1 <= 3'd0;
+            w1_s2 <= 3'd0;
+        end else begin
+            w1_s1 <= w1_gray;
+            w1_s2 <= w1_s1;
+        end
+    end
+    wire f1_avail = (r1_gray != w1_s2);
+    wire [3:0] s1_rdata = mem1[r1_bin[1:0]];
+
+    // 2-domain arbiter + muxed payload entering arithmetic/comparison control cone
+    logic rr_q;
+    logic [3:0] next_seq_q;
+    wire pick0 = f0_avail && (!f1_avail || !rr_q);
+    wire pick1 = {pick1_expr};
+    wire pop   = pick0 | pick1;
+    wire [3:0] pop_seq   = pick0 ? s0_rdata : s1_rdata;
+    wire [3:0] pop_delta = pop_seq - next_seq_q;
+    wire pop_store       = pop && (pop_delta < 4'd4);
+
+    always_ff @(posedge m_clk or negedge m_rst_n) begin
+        if (!m_rst_n) begin
+            r0_bin     <= 3'd0;
+            r0_gray    <= 3'd0;
+            r1_bin     <= 3'd0;
+            r1_gray    <= 3'd0;
+            rr_q       <= 1'b0;
+            next_seq_q <= 4'd0;
+            m_valid_q  <= 1'b0;
+            m_seq_q    <= 4'd0;
+        end else begin
+            if (pick0) begin
+                r0_bin  <= r0_bin + 3'd1;
+                r0_gray <= (r0_bin + 3'd1) ^ ((r0_bin + 3'd1) >> 1);
+            end
+            if (pick1) begin
+                r1_bin  <= r1_bin + 3'd1;
+                r1_gray <= (r1_bin + 3'd1) ^ ((r1_bin + 3'd1) >> 1);
+            end
+            if (pop) rr_q <= pick0;
+            if (pop_store) begin
+                m_valid_q  <= 1'b1;
+                m_seq_q    <= pop_seq;
+                next_seq_q <= next_seq_q + 4'd1;
+            end
+        end
+    end
+endmodule
+"#
+        )
+    };
+    let sdc = "create_clock -name s0_clk -period 10.0 [get_ports s0_clk]\n\
+               create_clock -name s1_clk -period 11.0 [get_ports s1_clk]\n\
+               create_clock -name m_clk  -period 13.0 [get_ports m_clk]\n\
+               set_clock_groups -asynchronous -group {s0_clk} -group {s1_clk} -group {m_clk}\n\
+               set_input_delay -clock s0_clk 1.0 [get_ports {s0_push s0_seq*}]\n\
+               set_input_delay -clock s1_clk 1.0 [get_ports {s1_push s1_seq*}]\n\
+               set_output_delay -clock m_clk 1.0 [get_ports {m_valid_q m_seq_q*}]\n";
+
+    let (p_good, r_good) = run_inline_structural(
+        "merge_mux_fifo_good",
+        &mk_sv("merge_mux_fifo_good", true),
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        !p_good.hard_violations.iter().any(|f| f.code == "CDC-001")
+            && r_good.verdict == Verdict::Pass,
+        "qualified 2-domain muxed FIFO payload through arithmetic control cone must pass: {:?}",
+        p_good.hard_violations
+    );
+
+    let (p_bad, _) = run_inline_structural(
+        "merge_mux_fifo_bad",
+        &mk_sv("merge_mux_fifo_bad", false),
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_bad
+            .hard_violations
+            .iter()
+            .any(|f| f.code == "CDC-001" && f.src_domain.as_deref() == Some("s1_clk")),
+        "unqualified s1 arm in 2-domain merge mux must still emit CDC-001 for s1_clk: {:?}",
+        p_bad.hard_violations
+    );
+}
+
+#[test]
+fn rdc_001_en_reset_gated_verifies_polarity_and_catches_inverted_or_disjunctive_enable() {
+    let mk_sv = |mod_name: &str, en_expr: &str| {
+        format!(
+            r#"
+module {mod_name} (
+    input  logic       clk,
+    input  logic       rst_a_n,
+    input  logic       rst_b_n,
+    input  logic       wr_en,
+    input  logic [7:0] d_in,
+    output logic [7:0] q_out
+);
+    wire all_rst_n = rst_a_n & rst_b_n;
+    logic [1:0] rst_sync_q;
+    always_ff @(posedge clk or negedge all_rst_n) begin
+        if (!all_rst_n) rst_sync_q <= 2'b00;
+        else            rst_sync_q <= {{rst_sync_q[0], 1'b1}};
+    end
+    wire dom_rst_n = all_rst_n & rst_sync_q[1];
+    logic [7:0] src_q;
+    logic       ready_q;
+    always_ff @(posedge clk or negedge dom_rst_n) begin
+        if (!dom_rst_n) begin
+            src_q   <= 8'd0;
+            ready_q <= 1'b0;
+        end else begin
+            src_q   <= d_in;
+            ready_q <= 1'b1;
+        end
+    end
+    logic [7:0] store_q;
+    always_ff @(posedge clk) begin
+        if ({en_expr}) store_q <= src_q;
+    end
+    assign q_out = store_q;
+endmodule
+"#
+        )
+    };
+    let run_cfg = |name: &str, en_expr: &str| {
+        let dir = tempfile::Builder::new().prefix("cdc-rdc-pol-").tempdir().unwrap();
+        let sv_p = dir.path().join(format!("{name}.sv"));
+        let cfg_p = dir.path().join(format!("{name}.cdc.json"));
+        let cfg_str = format!(
+            r#"{{
+        "schema_version": "0.1",
+        "top_module": "{name}",
+        "mode": "multi_clock_cdc",
+        "clocks": [{{"port": "clk", "width": 1, "domain_prefix": "CLK", "edge": "posedge"}}],
+        "resets": [
+            {{"port": "rst_a_n", "width": 1, "domain_prefix": "CLK", "active_low": true, "sync_release": false}},
+            {{"port": "rst_b_n", "width": 1, "domain_prefix": "CLK", "active_low": true, "sync_release": false}}
+        ],
+        "port_domain_rules": [
+            {{"port_prefix": "d_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "q_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "sw_", "domain_prefix": "CLK"}},
+            {{"port_prefix": "wr_", "domain_prefix": "CLK"}}
+        ]
+    }}"#
+        );
+        std::fs::write(&sv_p, mk_sv(name, en_expr)).unwrap();
+        std::fs::write(&cfg_p, cfg_str).unwrap();
+        let cfg_obj = CdcConfig::load(&cfg_p).unwrap();
+        let out = run_lint(
+            &LintRequest {
+                rtl_files: vec![sv_p],
+                top: Some(name.to_string()),
+                config: Some(cfg_obj),
+                profile: RunProfile::Benchmark,
+                timeout_sec: 30,
+                ..LintRequest::default()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        (out.plan, out.report)
+    };
+
+    let (p_good, r_good) = run_cfg("rdc_en_pol_good", "wr_en && ready_q");
+    assert!(
+        p_good.rdc_findings.is_empty() && r_good.verdict == Verdict::Pass,
+        "properly reset-disabled enable (wr_en && ready_q with ready_q->0) must pass: {:?}",
+        p_good.rdc_findings
+    );
+
+    let (p_inv, _) = run_cfg("rdc_en_pol_inv", "wr_en && !ready_q");
+    assert!(
+        p_inv.rdc_findings.iter().any(|f| f.code == "RDC-001"),
+        "inverted polarity enable (wr_en && !ready_q active during reset) must emit RDC-001: {:?}",
+        p_inv.rdc_findings
+    );
+
+    let (p_or, _) = run_cfg("rdc_en_pol_or", "wr_en || ready_q");
+    assert!(
+        p_or.rdc_findings.iter().any(|f| f.code == "RDC-001"),
+        "disjunctive enable (wr_en || ready_q unmasked during reset) must emit RDC-001: {:?}",
+        p_or.rdc_findings
+    );
+}
+
+#[test]
+fn cdc_006_tracks_reconvergence_through_pure_pipeline_register_without_flagging_edge_detector() {
+    let bad_pipe_reconv_sv = r#"
+module pipe_reconv_bad (
+    input  logic clk_a,
+    input  logic clk_b,
+    input  logic rst_n,
+    input  logic in_a,
+    input  logic in_b,
+    output logic out_y
+);
+    logic a_q, b_q;
+    always_ff @(posedge clk_a or negedge rst_n) begin
+        if (!rst_n) begin
+            a_q <= 1'b0;
+            b_q <= 1'b0;
+        end else begin
+            a_q <= in_a;
+            b_q <= in_b;
+        end
+    end
+    logic s1_a, s2_a, s3_a;
+    logic s1_b, s2_b, s3_b;
+    always_ff @(posedge clk_b or negedge rst_n) begin
+        if (!rst_n) begin
+            s1_a <= 1'b0; s2_a <= 1'b0; s3_a <= 1'b0;
+            s1_b <= 1'b0; s2_b <= 1'b0; s3_b <= 1'b0;
+            out_y <= 1'b0;
+        end else begin
+            s1_a <= a_q;
+            s2_a <= s1_a;
+            s3_a <= ~s2_a; // inverted pipeline register (breaks 3-FF chain merge)
+            s1_b <= b_q;
+            s2_b <= s1_b;
+            s3_b <= ~s2_b;
+            out_y <= s3_a & s3_b;
+        end
+    end
+endmodule
+"#;
+    let good_edge_det_sv = r#"
+module single_edge_det_good (
+    input  logic clk_a,
+    input  logic clk_b,
+    input  logic rst_n,
+    input  logic in_a,
+    output logic pulse_y
+);
+    logic a_q;
+    always_ff @(posedge clk_a or negedge rst_n) begin
+        if (!rst_n) a_q <= 1'b0;
+        else        a_q <= in_a;
+    end
+    logic s1_a, s2_a, prev_a;
+    always_ff @(posedge clk_b or negedge rst_n) begin
+        if (!rst_n) begin
+            s1_a    <= 1'b0;
+            s2_a    <= 1'b0;
+            prev_a  <= 1'b0;
+            pulse_y <= 1'b0;
+        end else begin
+            s1_a    <= a_q;
+            s2_a    <= s1_a;
+            prev_a  <= s2_a;
+            pulse_y <= s2_a ^ prev_a;
+        end
+    end
+endmodule
+"#;
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports in_*]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports *_y]\n";
+
+    let (p_bad, _) = run_inline_structural(
+        "pipe_reconv_bad",
+        bad_pipe_reconv_sv,
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_bad
+            .reconvergences
+            .iter()
+            .any(|r| r.sink == "out_y" && r.sync_groups.len() >= 2),
+        "reconvergence after inverted/pure pipeline registers must still emit CDC-006: {:?}",
+        p_bad.reconvergences
+    );
+
+    let (p_good, r_good) = run_inline_structural(
+        "single_edge_det_good",
+        good_edge_det_sv,
+        sdc,
+        RunProfile::Benchmark,
+    );
+    assert!(
+        p_good.reconvergences.is_empty() && r_good.verdict == Verdict::Pass,
+        "single-chain edge detector (s2 ^ prev) must not emit false CDC-006: {:?}",
+        p_good.reconvergences
+    );
+}
