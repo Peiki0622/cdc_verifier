@@ -755,13 +755,7 @@ fn run_quiescent_gray_pdr(
         probed_json,
         harness_sv,
         "pdr.sby",
-        &render_quiescent_pdr_sby(
-            solver.name,
-            bmc_depth.max(16),
-            bmc_depth,
-            replay_depth,
-            probed_json_has_small_async_read_ram(probed_json),
-        ),
+        &render_quiescent_pdr_sby(solver.name, bmc_depth.max(16), bmc_depth, replay_depth, false),
     )?;
     let env_path = work_dir.join("harness_env.sv");
     fs::write(&env_path, render_env_cover_harness(harness_sv))
@@ -898,12 +892,7 @@ fn run_single_attempt(
         probed_json,
         harness_sv,
         "task.sby",
-        &render_sby_file(
-            solver.name,
-            bmc_depth,
-            8,
-            probed_json_has_small_async_read_ram(probed_json),
-        ),
+        &render_sby_file(solver.name, bmc_depth, 8, false),
     )?;
 
     let Some(bmc_to) = task_timeout(timeout_sec.max(5), deadline) else {
@@ -914,7 +903,7 @@ fn run_single_attempt(
             "global formal time budget exhausted".into(),
         ));
     };
-    let bmc = run_sby_task(
+    let mut bmc = run_sby_task(
         sby_bin,
         solver.bin.as_deref(),
         work_dir,
@@ -922,21 +911,54 @@ fn run_single_attempt(
         "bmc",
         bmc_to,
     );
+    let mut use_mem_map = false;
+    if bmc.status == SbyStatus::Error
+        && bmc.log_tail.contains("Found logic loop")
+        && probed_json_has_small_async_read_ram(probed_json)
+    {
+        use_mem_map = true;
+        write_sby_work_files(
+            work_dir,
+            probed_json,
+            harness_sv,
+            "task.sby",
+            &render_sby_file(solver.name, bmc_depth, 8, true),
+        )?;
+        if let Some(retry_to) = task_timeout(timeout_sec.max(5), deadline) {
+            bmc = run_sby_task(
+                sby_bin,
+                solver.bin.as_deref(),
+                work_dir,
+                "task.sby",
+                "bmc",
+                retry_to,
+            );
+        }
+    }
     if bmc.status != SbyStatus::Pass {
         let outcome = classify(&bmc, None, None);
         return Ok((outcome, bmc.vcd, 0, bmc.log_tail));
     }
 
     let per_dur = Duration::from_secs(timeout_sec.max(5));
-    let cover = run_cover_without_dump(
+    let mut cover = run_cover_without_dump(
         sby_bin,
         work_dir,
         solver,
         bmc_depth,
         per_dur,
         deadline,
-        probed_json_has_small_async_read_ram(probed_json),
+        use_mem_map,
     );
+    if !use_mem_map
+        && cover.status == SbyStatus::Error
+        && cover.log_tail.contains("Found logic loop")
+        && probed_json_has_small_async_read_ram(probed_json)
+    {
+        cover = run_cover_without_dump(
+            sby_bin, work_dir, solver, bmc_depth, per_dur, deadline, true,
+        );
+    }
     if cover.cover_hits == 0 {
         if allow_quiescent_pdr && cover.status == SbyStatus::Fail {
             return run_quiescent_gray_pdr(
@@ -1038,25 +1060,18 @@ fn check_single_full_cone_cover(
         &exact_json,
         &harness_text,
         "task.sby",
-        &render_sby_file(
-            solver.name,
-            bmc_depth,
-            8,
-            probed_json_has_small_async_read_ram(&exact_json),
-        ),
+        &render_sby_file(solver.name, bmc_depth, 8, false),
     ) {
         return (SbyStatus::Error, false, err);
     }
     let per_to = Duration::from_secs(opts.timeout_sec.max(5));
-    let cov = run_cover_without_dump(
-        sby_bin,
-        w,
-        solver,
-        bmc_depth,
-        per_to,
-        deadline,
-        probed_json_has_small_async_read_ram(&exact_json),
-    );
+    let mut cov = run_cover_without_dump(sby_bin, w, solver, bmc_depth, per_to, deadline, false);
+    if cov.status == SbyStatus::Error
+        && cov.log_tail.contains("Found logic loop")
+        && probed_json_has_small_async_read_ram(&exact_json)
+    {
+        cov = run_cover_without_dump(sby_bin, w, solver, bmc_depth, per_to, deadline, true);
+    }
     let hit = matches!(cov.status, SbyStatus::Pass | SbyStatus::Fail) && cov.cover_hits > 0;
     (cov.status, hit, cov.log_tail)
 }
@@ -1150,23 +1165,17 @@ fn check_cover_batch(
             &batched_json,
             &batched_sv,
             "task.sby",
-            &render_sby_file(
-                solver.name,
-                bmc_depth,
-                8,
-                probed_json_has_small_async_read_ram(&batched_json),
-            ),
+            &render_sby_file(solver.name, bmc_depth, 8, false),
         )
         .ok()?;
-        Some(run_cover_without_dump(
-            sby_bin,
-            w,
-            solver,
-            bmc_depth,
-            batch_to,
-            deadline,
-            probed_json_has_small_async_read_ram(&batched_json),
-        ))
+        let mut r = run_cover_without_dump(sby_bin, w, solver, bmc_depth, batch_to, deadline, false);
+        if r.status == SbyStatus::Error
+            && r.log_tail.contains("Found logic loop")
+            && probed_json_has_small_async_read_ram(&batched_json)
+        {
+            r = run_cover_without_dump(sby_bin, w, solver, bmc_depth, batch_to, deadline, true);
+        }
+        Some(r)
     })();
 
     let mut chunk_rows: Vec<CoverCheckRow> = match batch_cov {
@@ -1458,23 +1467,32 @@ impl BatchSolver<'_> {
             exact_json,
             harness_text,
             "task.sby",
-            &render_sby_file(
-                self.primary_solver.name,
-                bmc_depth,
-                8,
-                probed_json_has_small_async_read_ram(exact_json),
-            ),
+            &render_sby_file(self.primary_solver.name, bmc_depth, 8, false),
         )
         .ok()?;
-        let fc = run_cover_without_dump(
+        let mut fc = run_cover_without_dump(
             &self.sby_bin,
             &cov_dir,
             &self.primary_solver,
             bmc_depth,
             Duration::from_secs(self.opts.timeout_sec.max(5)),
             self.deadline,
-            probed_json_has_small_async_read_ram(exact_json),
+            false,
         );
+        if fc.status == SbyStatus::Error
+            && fc.log_tail.contains("Found logic loop")
+            && probed_json_has_small_async_read_ram(exact_json)
+        {
+            fc = run_cover_without_dump(
+                &self.sby_bin,
+                &cov_dir,
+                &self.primary_solver,
+                bmc_depth,
+                Duration::from_secs(self.opts.timeout_sec.max(5)),
+                self.deadline,
+                true,
+            );
+        }
         if matches!(fc.status, SbyStatus::Pass | SbyStatus::Fail) && fc.cover_hits > 0 {
             return Some((
                 mk_result(
