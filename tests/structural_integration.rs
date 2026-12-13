@@ -7199,3 +7199,162 @@ endmodule
         p_mut.hard_violations
     );
 }
+
+#[test]
+fn indexed_toggle_ring_binary_indexed_gray_lut_and_3rd_domain_4phase_observer_preserve_soundness() {
+    let sdc = "create_clock -name clk_a -period 10.0 [get_ports clk_a]\n\
+               create_clock -name clk_b -period 13.0 [get_ports clk_b]\n\
+               create_clock -name clk_c -period 17.0 [get_ports clk_c]\n\
+               set_clock_groups -asynchronous -group {clk_a} -group {clk_b} -group {clk_c}\n\
+               set_input_delay -clock clk_a 1.0 [get_ports {rst_a_n fire}]\n\
+               set_input_delay -clock clk_b 1.0 [get_ports {rst_b_n ack_go}]\n\
+               set_input_delay -clock clk_c 1.0 [get_ports {rst_c_n}]\n\
+               set_output_delay -clock clk_b 1.0 [get_ports {out_b*}]\n\
+               set_output_delay -clock clk_c 1.0 [get_ports {out_c}]\n";
+
+    // 1. 16-bit indexed single-bit toggle ring (`req_tog[ptr] <= ~req_tog[ptr]`) passes without CDC-004
+    let tog16_sv = r#"
+module tog16_ring_ok (
+    input  logic        clk_a,
+    input  logic        rst_a_n,
+    input  logic        fire,
+    input  logic        clk_b,
+    input  logic        rst_b_n,
+    input  logic        ack_go,
+    input  logic        clk_c,
+    input  logic        rst_c_n,
+    output logic [15:0] out_b,
+    output logic        out_c
+);
+    logic [3:0]  ptr_a;
+    logic [15:0] req_tog, req_s1, req_s2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin ptr_a <= 4'd0; req_tog <= 16'd0; end
+        else if (fire) begin
+            req_tog[ptr_a] <= ~req_tog[ptr_a];
+            ptr_a          <= ptr_a + 4'd1;
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin req_s1 <= 16'd0; req_s2 <= 16'd0; out_b <= 16'd0; end
+        else begin req_s1 <= req_tog; req_s2 <= req_s1; out_b <= req_s2 & {16{ack_go}}; end
+    end
+    always_ff @(posedge clk_c or negedge rst_c_n) begin
+        if (!rst_c_n) out_c <= 1'b0;
+        else          out_c <= 1'b1;
+    end
+endmodule
+"#;
+    let (p_t16, _) = run_inline_structural("tog16_ring_ok", tog16_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_t16.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "16-bit indexed single-bit toggle ring must not emit CDC-004: {:?}",
+        p_t16.hard_violations
+    );
+
+    // 2. Binary-indexed 12-state Gray LUT (`ridx_next -> lut(ridx_next)`) passes, while a 2-bit jump fails.
+    let lut_good_sv = r#"
+module idx_gray12_lut_case (
+    input  logic        clk_a,
+    input  logic        rst_a_n,
+    input  logic        fire,
+    input  logic        clk_b,
+    input  logic        rst_b_n,
+    input  logic        ack_go,
+    input  logic        clk_c,
+    input  logic        rst_c_n,
+    output logic [15:0] out_b,
+    output logic        out_c
+);
+    logic [3:0] ridx_q, rgray_q, s1, s2;
+    wire  [3:0] ridx_next = !fire ? ridx_q : (ridx_q == 4'd11) ? 4'd0 : (ridx_q + 4'd1);
+    wire  [3:0] rgray_next =
+        (ridx_next == 4'd0)  ? 4'b0000 :
+        (ridx_next == 4'd1)  ? 4'b0001 :
+        (ridx_next == 4'd2)  ? 4'b0101 :
+        (ridx_next == 4'd3)  ? 4'b0100 :
+        (ridx_next == 4'd4)  ? 4'b0110 :
+        (ridx_next == 4'd5)  ? 4'b0111 :
+        (ridx_next == 4'd6)  ? 4'b1111 :
+        (ridx_next == 4'd7)  ? 4'b1110 :
+        (ridx_next == 4'd8)  ? 4'b1100 :
+        (ridx_next == 4'd9)  ? 4'b1101 :
+        (ridx_next == 4'd10) ? 4'b1001 :
+        (ridx_next == 4'd11) ? 4'b1000 : 4'b0000;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin ridx_q <= 4'd0; rgray_q <= 4'b0000; end
+        else          begin ridx_q <= ridx_next; rgray_q <= rgray_next; end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin s1 <= 4'd0; s2 <= 4'd0; out_b <= 16'd0; end
+        else          begin s1 <= rgray_q; s2 <= s1; out_b <= {12'd0, s2 & {4{ack_go}}}; end
+    end
+    always_ff @(posedge clk_c or negedge rst_c_n) begin
+        if (!rst_c_n) out_c <= 1'b0;
+        else          out_c <= 1'b1;
+    end
+endmodule
+"#;
+    let (p_lg, _) = run_inline_structural("idx_gray12_lut_case", lut_good_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_lg.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "binary-indexed 12-state symmetric Gray LUT must not emit CDC-004: {:?}",
+        p_lg.hard_violations
+    );
+    let lut_bad_sv = lut_good_sv.replace("4'd1)  ? 4'b0001", "4'd1)  ? 4'b0011");
+    let (p_lb, _) = run_inline_structural("idx_gray12_lut_case", &lut_bad_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_lb.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "binary-indexed LUT with reachable 2-bit jump must emit CDC-004: {:?}",
+        p_lb.hard_violations
+    );
+
+    // 3. 3rd-domain observer of a certified paired 4-phase bank splits cleanly without CDC-004.
+    let obs3_sv = r#"
+module obs3_4phase_ok (
+    input  logic        clk_a,
+    input  logic        rst_a_n,
+    input  logic        fire,
+    input  logic        clk_b,
+    input  logic        rst_b_n,
+    input  logic        ack_go,
+    input  logic        clk_c,
+    input  logic        rst_c_n,
+    output logic [15:0] out_b,
+    output logic        out_c
+);
+    logic [1:0] req_a, req_s1, req_s2, ack_b, ack_s1, ack_s2, ack_c1, ack_c2;
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin req_a <= 2'b00; ack_s1 <= 2'b00; ack_s2 <= 2'b00; end
+        else begin
+            ack_s1 <= ack_b; ack_s2 <= ack_s1;
+            if (!req_a[0] && !ack_s2[0] && fire) req_a[0] <= 1'b1;
+            else if (req_a[0] && ack_s2[0])      req_a[0] <= 1'b0;
+            if (!req_a[1] && !ack_s2[1] && !fire) req_a[1] <= 1'b1;
+            else if (req_a[1] && ack_s2[1])       req_a[1] <= 1'b0;
+        end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin req_s1 <= 2'b00; req_s2 <= 2'b00; ack_b <= 2'b00; out_b <= 16'd0; end
+        else begin
+            req_s1 <= req_a; req_s2 <= req_s1;
+            if (req_s2[0] && !ack_b[0] && ack_go) ack_b[0] <= 1'b1;
+            else if (!req_s2[0])                  ack_b[0] <= 1'b0;
+            if (req_s2[1] && !ack_b[1] && ack_go) ack_b[1] <= 1'b1;
+            else if (!req_s2[1])                  ack_b[1] <= 1'b0;
+            out_b <= {14'd0, ack_b};
+        end
+    end
+    always_ff @(posedge clk_c or negedge rst_c_n) begin
+        if (!rst_c_n) begin ack_c1 <= 2'b00; ack_c2 <= 2'b00; out_c <= 1'b0; end
+        else begin ack_c1 <= ack_b; ack_c2 <= ack_c1; out_c <= ack_c2[0] ^ ack_c2[1]; end
+    end
+endmodule
+"#;
+    let (p_o3, _) = run_inline_structural("obs3_4phase_ok", obs3_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_o3.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "3rd-domain observer of certified paired 4-phase bank must not emit CDC-004: {:?}",
+        p_o3.hard_violations
+    );
+}
