@@ -7357,4 +7357,63 @@ endmodule
         "3rd-domain observer of certified paired 4-phase bank must not emit CDC-004: {:?}",
         p_o3.hard_violations
     );
+
+    // 4. Split (slot[2:0], phase) 12-state symmetric Gray LUT passes, while a 2-bit jump fails.
+    let split_lut_good_sv = r#"
+module split_gray12_lut_case (
+    input  logic        clk_a,
+    input  logic        rst_a_n,
+    input  logic        fire,
+    input  logic        clk_b,
+    input  logic        rst_b_n,
+    input  logic        ack_go,
+    input  logic        clk_c,
+    input  logic        rst_c_n,
+    output logic [15:0] out_b,
+    output logic        out_c
+);
+    logic [2:0] slot_q, slot_next, base;
+    logic       phase_q, phase_next;
+    logic [3:0] gray_q, gray_next, s1, s2;
+    always_comb begin
+        if (slot_q == 3'd5) begin slot_next = 3'd0; phase_next = ~phase_q; end
+        else                begin slot_next = slot_q + 3'd1; phase_next = phase_q; end
+        case (slot_next)
+            3'd0: base = 3'b000;
+            3'd1: base = 3'b001;
+            3'd2: base = 3'b011;
+            3'd3: base = 3'b010;
+            3'd4: base = 3'b110;
+            3'd5: base = 3'b100;
+            default: base = 3'b000;
+        endcase
+        gray_next = phase_next ? {1'b1, ~base[2], base[1:0]} : {1'b0, base};
+    end
+    always_ff @(posedge clk_a or negedge rst_a_n) begin
+        if (!rst_a_n) begin slot_q <= 3'd0; phase_q <= 1'b0; gray_q <= 4'b0000; end
+        else if (fire) begin slot_q <= slot_next; phase_q <= phase_next; gray_q <= gray_next; end
+    end
+    always_ff @(posedge clk_b or negedge rst_b_n) begin
+        if (!rst_b_n) begin s1 <= 4'd0; s2 <= 4'd0; out_b <= 16'd0; end
+        else          begin s1 <= gray_q; s2 <= s1; out_b <= {12'd0, s2 & {4{ack_go}}}; end
+    end
+    always_ff @(posedge clk_c or negedge rst_c_n) begin
+        if (!rst_c_n) out_c <= 1'b0;
+        else          out_c <= 1'b1;
+    end
+endmodule
+"#;
+    let (p_sg, _) = run_inline_structural("split_gray12_lut_case", split_lut_good_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        !p_sg.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "split (slot, phase) 12-state symmetric Gray LUT must not emit CDC-004: {:?}",
+        p_sg.hard_violations
+    );
+    let split_lut_bad_sv = split_lut_good_sv.replace("3'd1: base = 3'b001;", "3'd1: base = 3'b011;");
+    let (p_sb, _) = run_inline_structural("split_gray12_lut_case", &split_lut_bad_sv, sdc, RunProfile::Benchmark);
+    assert!(
+        p_sb.hard_violations.iter().any(|f| f.code == "CDC-004"),
+        "split (slot, phase) LUT with reachable 2-bit jump must emit CDC-004: {:?}",
+        p_sb.hard_violations
+    );
 }
