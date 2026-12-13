@@ -2315,14 +2315,15 @@ fn is_toggle_ack_echo_sources(
     nl: &Netlist,
     sync_chains: &[SyncChain],
     idxs: &[usize],
-    toggle_tails: &HashMap<BitId, (String, String)>,
-) -> bool {
+    toggle_tails: &HashMap<BitId, (String, String, bool)>,
+) -> Option<bool> {
     if idxs.len() < 2 {
-        return false;
+        return None;
     }
     let src_dom = &sync_chains[idxs[0]].src_domain;
     let dst_dom = &sync_chains[idxs[0]].dst_domain;
     let mut matched_tails: HashSet<BitId> = HashSet::with_capacity(idxs.len());
+    let mut any_pass1 = false;
 
     fn collect_echo_tails(
         nl: &Netlist,
@@ -2330,25 +2331,24 @@ fn is_toggle_ack_echo_sources(
         q: BitId,
         src_dom: &str,
         dst_dom: &str,
-        toggle_tails: &HashMap<BitId, (String, String)>,
+        toggle_tails: &HashMap<BitId, (String, String, bool)>,
         depth: usize,
-        found_tail: &mut Option<BitId>,
+        found_tail: &mut Option<(BitId, bool)>,
     ) -> bool {
         let p = peel_buf_only(nl, bit);
         if p == BitId::CONST_0 || p == BitId::CONST_X || p == q {
             return true;
         }
-        if toggle_tails
-            .get(&p)
-            .is_some_and(|(fwd_src, fwd_dst)| fwd_src == dst_dom && fwd_dst == src_dom)
-        {
-            match *found_tail {
-                None => {
-                    *found_tail = Some(p);
-                    return true;
+        if let Some((fwd_src, fwd_dst, from_p1)) = toggle_tails.get(&p) {
+            if fwd_src == dst_dom && fwd_dst == src_dom {
+                match *found_tail {
+                    None => {
+                        *found_tail = Some((p, *from_p1));
+                        return true;
+                    }
+                    Some((prev, _)) if prev == p => return true,
+                    Some(_) => return false,
                 }
-                Some(prev) if prev == p => return true,
-                Some(_) => return false,
             }
         }
         if p.is_const() || depth == 0 {
@@ -2408,11 +2408,12 @@ fn is_toggle_ack_echo_sources(
 
     for &ci in idxs {
         let q = peel_buf_only(nl, BitId(sync_chains[ci].src_bit_id));
-        let matched = if toggle_tails
-            .get(&q)
-            .is_some_and(|(fwd_src, fwd_dst)| fwd_src == dst_dom && fwd_dst == src_dom)
-        {
-            Some(q)
+        let matched = if let Some((fwd_src, fwd_dst, from_p1)) = toggle_tails.get(&q) {
+            if fwd_src == dst_dom && fwd_dst == src_dom {
+                Some((q, *from_p1))
+            } else {
+                None
+            }
         } else if let Some(BitDriver::CellOut {
             cell_id, bit_pos, ..
         }) = nl.driver_of(q)
@@ -2435,14 +2436,17 @@ fn is_toggle_ack_echo_sources(
         } else {
             None
         };
-        let Some(tail_bit) = matched else {
-            return false;
+        let Some((tail_bit, from_p1)) = matched else {
+            return None;
         };
         if !matched_tails.insert(tail_bit) {
-            return false;
+            return None;
+        }
+        if from_p1 {
+            any_pass1 = true;
         }
     }
-    true
+    Some(any_pass1)
 }
 
 /// Check whether a certified `GrayBus` is a per-bit self-toggle bank (`q[k] <= ~q[k]`,
@@ -2745,9 +2749,9 @@ fn group_sync_buses(
     let mut sync_buses = Vec::new();
     let mut bus_counter = 0usize;
     let mut chain_to_group: HashMap<usize, String> = HashMap::new();
-    // Certified `PulseToggle` sync-tail bits -> `(fwd_src_domain, fwd_dst_domain)` for Pass 2
-    // return-ack echo recognition.
-    let mut toggle_tails: HashMap<BitId, (String, String)> = HashMap::new();
+    // Certified `PulseToggle` sync-tail bits -> `(fwd_src_domain, fwd_dst_domain, from_pass1_pulse)`
+    // for Pass 2 return-ack echo recognition.
+    let mut toggle_tails: HashMap<BitId, (String, String, bool)> = HashMap::new();
     let mut pass2_groups: Vec<((String, String, String, String), Vec<usize>, Vec<u32>, bool, bool)> =
         Vec::new();
 
@@ -2782,7 +2786,7 @@ fn group_sync_buses(
                 chain_to_group.insert(i, bus_id.clone());
                 sync_chains[i].scheme = SyncScheme::PulseToggle;
                 let tail_b = peel_buf_only(nl, BitId(sync_chains[i].tail_q_bit_id));
-                toggle_tails.insert(tail_b, (src_dom_name.clone(), dst_dom_name.clone()));
+                toggle_tails.insert(tail_b, (src_dom_name.clone(), dst_dom_name.clone(), true));
             }
             sync_buses.push(SyncBus {
                 bus_id,
@@ -2924,7 +2928,7 @@ fn group_sync_buses(
         if *sg && !*ag && is_self_toggle_bus(nl, src_bits) {
             for &i in idxs {
                 let tail_b = peel_buf_only(nl, BitId(sync_chains[i].tail_q_bit_id));
-                toggle_tails.insert(tail_b, (src_dom_name.clone(), dst_dom_name.clone()));
+                toggle_tails.insert(tail_b, (src_dom_name.clone(), dst_dom_name.clone(), false));
             }
         }
     }
@@ -2952,46 +2956,47 @@ fn group_sync_buses(
         }
         let gray_hint = structural_gray || attr_gray;
 
-        if !attr_gray
-            && !toggle_tails.is_empty()
-            && is_toggle_ack_echo_sources(nl, sync_chains, &idxs, &toggle_tails)
-        {
-            if has_independent_toggle_dst_cones(nl, setup, sync_chains, &idxs) {
-                bus_counter += 1;
-                let bus_id = format!("bus_{bus_counter}");
-                let tail_bits: Vec<u32> = idxs.iter().map(|&i| sync_chains[i].tail_q_bit_id).collect();
-                let min_depth = idxs
-                    .iter()
-                    .map(|&i| sync_chains[i].depth)
-                    .min()
-                    .unwrap_or(2);
-                for &i in &idxs {
-                    chain_to_group.insert(i, bus_id.clone());
-                    sync_chains[i].scheme = SyncScheme::PulseToggle;
-                }
-                sync_buses.push(SyncBus {
-                    bus_id,
-                    src_domain: src_dom_name,
-                    dst_domain: dst_dom_name,
-                    src_base_name: src_base.clone(),
-                    dst_base_name: dst_base,
-                    width: idxs.len(),
-                    src_bit_ids: src_bits,
-                    tail_q_bit_ids: tail_bits,
-                    min_depth,
-                    structural_gray_hint: false,
-                    attr_only_gray_hint: false,
-                    scheme: SyncScheme::PulseToggle,
-                    equivalence_key: canonical_equivalence_key(&src_base),
-                });
-            } else {
-                // Destination lanes share logic: split into individual 1-bit chains so CDC-004
-                // does not false-positive while CDC-006 / formal OBL-RECONV verifies reconvergence.
-                for &i in &idxs {
-                    chain_to_group.insert(i, sync_chains[i].chain_id.clone());
+        if !attr_gray && !toggle_tails.is_empty() {
+            if let Some(from_pass1) = is_toggle_ack_echo_sources(nl, sync_chains, &idxs, &toggle_tails) {
+                if has_independent_toggle_dst_cones(nl, setup, sync_chains, &idxs) {
+                    bus_counter += 1;
+                    let bus_id = format!("bus_{bus_counter}");
+                    let tail_bits: Vec<u32> = idxs.iter().map(|&i| sync_chains[i].tail_q_bit_id).collect();
+                    let min_depth = idxs
+                        .iter()
+                        .map(|&i| sync_chains[i].depth)
+                        .min()
+                        .unwrap_or(2);
+                    for &i in &idxs {
+                        chain_to_group.insert(i, bus_id.clone());
+                        sync_chains[i].scheme = SyncScheme::PulseToggle;
+                    }
+                    sync_buses.push(SyncBus {
+                        bus_id,
+                        src_domain: src_dom_name,
+                        dst_domain: dst_dom_name,
+                        src_base_name: src_base.clone(),
+                        dst_base_name: dst_base,
+                        width: idxs.len(),
+                        src_bit_ids: src_bits,
+                        tail_q_bit_ids: tail_bits,
+                        min_depth,
+                        structural_gray_hint: false,
+                        attr_only_gray_hint: false,
+                        scheme: SyncScheme::PulseToggle,
+                        equivalence_key: canonical_equivalence_key(&src_base),
+                    });
+                    continue;
+                } else if !from_pass1 {
+                    // Return echo of a Pass-2 self-toggle Gray bus whose destination lanes share logic:
+                    // split into individual 1-bit chains so CDC-004 does not false-positive while
+                    // CDC-006 / formal OBL-RECONV verifies destination reconvergence.
+                    for &i in &idxs {
+                        chain_to_group.insert(i, sync_chains[i].chain_id.clone());
+                    }
+                    continue;
                 }
             }
-            continue;
         }
 
         // Packed vector of structurally independent 1-bit status flags (disjoint source &
@@ -4342,11 +4347,43 @@ fn is_indexed_single_bit_toggle(nl: &Netlist, q_bits: &[BitId], d_bits: &[BitId]
         if dsh_a.len() != 1 || dsh_b.len() != msh_b.len() {
             return false;
         }
-        // Shift index `B` of bit-clear mask and toggled-bit insert must match bit-for-bit (or be `$neg` of same index).
+        // Shift index `B` of bit-clear mask and toggled-bit insert must match bit-for-bit
+        // (peeling `$neg` and Yosys `proc_mux` `CONST_X`-arm don't-care muxes).
+        let peel_x_mux = |mut b: BitId| -> BitId {
+            for _ in 0..4 {
+                b = peel_buf_only(nl, b);
+                if let Some(BitDriver::CellOut {
+                    cell_id, bit_pos, ..
+                }) = nl.driver_of(b)
+                {
+                    let c = nl.cell(cell_id);
+                    if c.kind == CellKind::Mux {
+                        let p = bit_pos as usize;
+                        if let (Some(&ab), Some(&bb)) = (
+                            c.input_bits("A").and_then(|v| v.get(p)),
+                            c.input_bits("B").and_then(|v| v.get(p)),
+                        ) {
+                            let pa = peel_buf_only(nl, ab);
+                            let pb = peel_buf_only(nl, bb);
+                            if pa == BitId::CONST_X {
+                                b = pb;
+                                continue;
+                            }
+                            if pb == BitId::CONST_X {
+                                b = pa;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                break;
+            }
+            b
+        };
         let idx_match = dsh_b
             .iter()
             .zip(msh_b.iter())
-            .all(|(&x, &y)| peel_buf_only(nl, x) == peel_buf_only(nl, y))
+            .all(|(&x, &y)| peel_x_mux(x) == peel_x_mux(y))
             || {
                 let d_neg = nl.driver_of(peel_buf_only(nl, dsh_b[0]));
                 let m_neg = nl.driver_of(peel_buf_only(nl, msh_b[0]));
@@ -4361,7 +4398,7 @@ fn is_indexed_single_bit_toggle(nl: &Netlist, q_bits: &[BitId], d_bits: &[BitId]
                                     && da
                                         .iter()
                                         .zip(ma.iter())
-                                        .all(|(&x, &y)| peel_buf_only(nl, x) == peel_buf_only(nl, y))
+                                        .all(|(&x, &y)| peel_x_mux(x) == peel_x_mux(y))
                             }
                             _ => false,
                         }
